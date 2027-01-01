@@ -3,8 +3,12 @@ use std::{
     env, fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
+
+const RELEASE_DOWNLOAD_BASE: &str =
+    "https://github.com/ataurinesber/droplight-kh3d/releases/latest/download";
+const ZIG_VERSION: &str = "0.17.0";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RomInfo {
@@ -22,6 +26,7 @@ pub struct RomInfo {
 pub struct RecompTools {
     pub recomp_bin: Option<String>,
     pub zakuro_bin: Option<String>,
+    pub c_compiler: Option<String>,
     pub lib_dir: String,
     pub settings_path: String,
 }
@@ -56,6 +61,38 @@ impl Default for ZakuroConfig {
             no_touch_controls: true,
             volume: 1.0,
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum CompilerSpec {
+    System(String),
+    Zig(PathBuf),
+}
+
+fn no_window(mut cmd: Command) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+pub fn app_tools_root() -> PathBuf {
+    #[cfg(windows)]
+    {
+        dirs::data_local_dir()
+            .unwrap_or_else(env::temp_dir)
+            .join("DropLight")
+    }
+    #[cfg(not(windows))]
+    {
+        dirs::data_local_dir()
+            .or_else(|| dirs::home_dir().map(|h| h.join(".local/share")))
+            .unwrap_or_else(env::temp_dir)
+            .join("droplight-kh3d")
     }
 }
 
@@ -121,10 +158,48 @@ fn find_binary(name: &str, extra_candidates: &[PathBuf]) -> Option<PathBuf> {
     }
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let beside = dir.join(&exe_name);
-            if beside.is_file() {
-                return Some(beside);
+            for cand in [
+                dir.join(&exe_name),
+                dir.join("bin").join(&exe_name),
+                dir.join("resources").join("bin").join(&exe_name),
+            ] {
+                if cand.is_file() {
+                    return Some(cand);
+                }
             }
+            #[cfg(not(windows))]
+            if let Some(parent) = dir.parent() {
+                for cand in [
+                    parent.join("lib").join("DropLight KH3D").join("bin").join(&exe_name),
+                    parent.join("lib").join("droplight-kh3d").join("bin").join(&exe_name),
+                ] {
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    if let Ok(appdir) = env::var("APPDIR") {
+        let base = PathBuf::from(appdir);
+        for cand in [
+            base.join("usr/lib/DropLight KH3D/bin").join(&exe_name),
+            base.join("usr/lib/droplight-kh3d/bin").join(&exe_name),
+            base.join("usr/bin").join(&exe_name),
+        ] {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    let tools_root = app_tools_root();
+    for cand in [
+        tools_root.join("bin").join(&exe_name),
+        tools_root.join(&exe_name),
+    ] {
+        if cand.is_file() {
+            return Some(cand);
         }
     }
     if let Some(home) = dirs::home_dir() {
@@ -141,12 +216,6 @@ fn find_binary(name: &str, extra_candidates: &[PathBuf]) -> Option<PathBuf> {
             if cand.is_file() {
                 return Some(cand);
             }
-        }
-    }
-    if let Some(local) = dirs::data_local_dir() {
-        let dl = local.join("DropLight").join(&exe_name);
-        if dl.is_file() {
-            return Some(dl);
         }
     }
     if let Some(data) = dirs::data_dir() {
@@ -166,15 +235,274 @@ fn find_binary(name: &str, extra_candidates: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+fn zig_exe_name() -> &'static str {
+    if cfg!(windows) {
+        "zig.exe"
+    } else {
+        "zig"
+    }
+}
+
+fn find_existing_zig_dir() -> Option<PathBuf> {
+    let mut dirs_to_check = vec![
+        app_tools_root()
+            .join("tools")
+            .join(format!("zig-{ZIG_VERSION}")),
+    ];
+    #[cfg(windows)]
+    if let Some(local) = dirs::data_local_dir() {
+        dirs_to_check.push(
+            local
+                .join("zakuro")
+                .join("tools")
+                .join(format!("zig-{ZIG_VERSION}")),
+        );
+    }
+    #[cfg(not(windows))]
+    dirs_to_check.push(
+        zakuro_data_dir()
+            .join("tools")
+            .join(format!("zig-{ZIG_VERSION}")),
+    );
+    dirs_to_check
+        .into_iter()
+        .find(|d| d.join(zig_exe_name()).is_file())
+}
+
+pub fn find_c_compiler() -> Option<CompilerSpec> {
+    if let Ok(cc) = env::var("CC") {
+        let trimmed = cc.trim();
+        if !trimmed.is_empty() {
+            return Some(CompilerSpec::System(trimmed.to_string()));
+        }
+    }
+    let candidates: &[&str] = if cfg!(windows) {
+        &["gcc", "clang", "cc"]
+    } else {
+        &["cc", "gcc", "clang"]
+    };
+    for name in candidates {
+        let ok = no_window(Command::new(name))
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if ok {
+            return Some(CompilerSpec::System((*name).to_string()));
+        }
+    }
+    if let Some(zig_dir) = find_existing_zig_dir() {
+        return Some(CompilerSpec::Zig(zig_dir));
+    }
+    None
+}
+
 pub fn detect_tools(custom_recomp: Option<&str>, custom_zakuro: Option<&str>) -> RecompTools {
     let extra_r: Vec<PathBuf> = custom_recomp.map(PathBuf::from).into_iter().collect();
     let extra_z: Vec<PathBuf> = custom_zakuro.map(PathBuf::from).into_iter().collect();
+    let c_compiler = find_c_compiler().map(|c| match c {
+        CompilerSpec::System(s) => s,
+        CompilerSpec::Zig(_) => format!("zig {ZIG_VERSION}"),
+    });
     RecompTools {
         recomp_bin: find_binary("3dsrecomp", &extra_r).map(|p| p.to_string_lossy().to_string()),
         zakuro_bin: find_binary("zakuro", &extra_z).map(|p| p.to_string_lossy().to_string()),
+        c_compiler,
         lib_dir: lib_dir().to_string_lossy().to_string(),
         settings_path: zakuro_settings_path().to_string_lossy().to_string(),
     }
+}
+
+fn download_file(url: &str, dest: &Path, executable: bool) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let part = dest.with_extension("part");
+    let _ = fs::remove_file(&part);
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let part_s = part.to_string_lossy().to_string();
+    let status = no_window(Command::new(curl))
+        .args([
+            "-fL",
+            "--retry",
+            "2",
+            "--connect-timeout",
+            "20",
+            "-o",
+            &part_s,
+            url,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("curl introuvable ou échec : {e}"))?;
+    if !status.status.success() {
+        let _ = fs::remove_file(&part);
+        let err = String::from_utf8_lossy(&status.stderr);
+        return Err(format!("Téléchargement échoué ({url}) : {}", err.trim()));
+    }
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+    }
+    fs::rename(&part, dest).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let out = no_window(Command::new("powershell"))
+            .env("DROPLIGHT_HASH_FILE", path)
+            .args([
+                "-NoProfile",
+                "-Command",
+                "(Get-FileHash -Algorithm SHA256 -LiteralPath $env:DROPLIGHT_HASH_FILE).Hash.ToLowerInvariant()",
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err("Vérification SHA-256 échouée".into());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let out = Command::new("sha256sum")
+            .arg(path)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err("Vérification SHA-256 échouée".into());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_lowercase())
+    }
+}
+
+pub fn ensure_tools<F>(
+    custom_recomp: Option<&str>,
+    custom_zakuro: Option<&str>,
+    mut on_progress: F,
+) -> Result<(PathBuf, PathBuf), String>
+where
+    F: FnMut(&str),
+{
+    let extra_r: Vec<PathBuf> = custom_recomp.map(PathBuf::from).into_iter().collect();
+    let extra_z: Vec<PathBuf> = custom_zakuro.map(PathBuf::from).into_iter().collect();
+    let bin_dir = app_tools_root().join("bin");
+
+    let recomp_bin = if let Some(p) = find_binary("3dsrecomp", &extra_r) {
+        p
+    } else {
+        on_progress("Downloading 3dsrecomp…");
+        let (asset, local_name) = match (env::consts::OS, env::consts::ARCH) {
+            ("windows", "x86_64") => ("3dsrecomp-windows-x64.exe", "3dsrecomp.exe"),
+            ("linux", "x86_64") => ("3dsrecomp-linux-x64", "3dsrecomp"),
+            _ => return Err("Auto-téléchargement 3dsrecomp non supporté sur cette architecture".into()),
+        };
+        let dest = bin_dir.join(local_name);
+        download_file(&format!("{RELEASE_DOWNLOAD_BASE}/{asset}"), &dest, true)?;
+        dest
+    };
+
+    let zakuro_bin = if let Some(p) = find_binary("zakuro", &extra_z) {
+        p
+    } else {
+        on_progress("Downloading zakuro…");
+        let (asset, local_name) = match (env::consts::OS, env::consts::ARCH) {
+            ("windows", "x86_64") => ("zakuro-windows-x64.exe", "zakuro.exe"),
+            ("linux", "x86_64") => ("zakuro-linux-x64", "zakuro"),
+            _ => return Err("Auto-téléchargement zakuro non supporté sur cette architecture".into()),
+        };
+        let dest = bin_dir.join(local_name);
+        download_file(&format!("{RELEASE_DOWNLOAD_BASE}/{asset}"), &dest, true)?;
+        dest
+    };
+
+    Ok((recomp_bin, zakuro_bin))
+}
+
+pub fn ensure_c_compiler<F>(mut on_progress: F) -> Result<CompilerSpec, String>
+where
+    F: FnMut(&str),
+{
+    if let Some(cc) = find_c_compiler() {
+        return Ok(cc);
+    }
+    let (archive_name, expected_sha) = match (env::consts::OS, env::consts::ARCH) {
+        ("windows", "x86_64") => (
+            "zig-x86_64-windows-0.17.0.zip",
+            "b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428",
+        ),
+        ("linux", "x86_64") => (
+            "zig-x86_64-linux-0.17.0.tar.xz",
+            "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026",
+        ),
+        _ => return Err("Aucun compilateur C détecté et Zig auto non supporté sur cette architecture".into()),
+    };
+
+    let tools_dir = app_tools_root().join("tools");
+    fs::create_dir_all(&tools_dir).map_err(|e| e.to_string())?;
+    let archive_path = tools_dir.join(archive_name);
+    let url = format!("https://ziglang.org/download/{ZIG_VERSION}/{archive_name}");
+
+    on_progress("Downloading portable Zig C compiler (~100 MB)…");
+    download_file(&url, &archive_path, false)?;
+
+    on_progress("Verifying Zig SHA-256…");
+    let actual_sha = sha256_file(&archive_path)?;
+    if actual_sha != expected_sha {
+        let _ = fs::remove_file(&archive_path);
+        return Err(format!(
+            "SHA-256 Zig invalide ({actual_sha} != {expected_sha})"
+        ));
+    }
+
+    on_progress("Extracting portable Zig…");
+    let stage = tools_dir.join("zig-extract-tmp");
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+    let tar = if cfg!(windows) { "tar.exe" } else { "tar" };
+    let arc_s = archive_path.to_string_lossy().to_string();
+    let stage_s = stage.to_string_lossy().to_string();
+    let out = no_window(Command::new(tar))
+        .args(["-xf", &arc_s, "-C", &stage_s])
+        .output()
+        .map_err(|e| format!("Échec extraction Zig (tar) : {e}"))?;
+    let _ = fs::remove_file(&archive_path);
+    if !out.status.success() {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!(
+            "Extraction Zig échouée : {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+
+    let extracted_root = fs::read_dir(&stage)
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .find(|p| p.is_dir() && p.join(zig_exe_name()).is_file())
+        .ok_or("Exécutable zig introuvable après extraction")?;
+
+    let final_dir = tools_dir.join(format!("zig-{ZIG_VERSION}"));
+    let _ = fs::remove_dir_all(&final_dir);
+    fs::rename(&extracted_root, &final_dir).map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(&stage);
+
+    Ok(CompilerSpec::Zig(final_dir))
 }
 
 pub fn compiled_lib_for(title_id: &str) -> Option<PathBuf> {
@@ -194,11 +522,13 @@ pub fn inspect_rom(path: &Path) -> Result<RomInfo, String> {
     let meta = fs::metadata(path).map_err(|e| format!("ROM introuvable : {e}"))?;
     let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
     let mut hdr = [0u8; 0x200];
-    f.read_exact(&mut hdr).map_err(|_| "Fichier trop petit pour une ROM 3DS".to_string())?;
+    f.read_exact(&mut hdr)
+        .map_err(|_| "Fichier trop petit pour une ROM 3DS".to_string())?;
 
     let (format, ncch) = if &hdr[0x100..0x104] == b"NCSD" {
         let part0_off = u32::from_le_bytes(hdr[0x120..0x124].try_into().unwrap()) as u64 * 0x200;
-        f.seek(SeekFrom::Start(part0_off)).map_err(|e| e.to_string())?;
+        f.seek(SeekFrom::Start(part0_off))
+            .map_err(|e| e.to_string())?;
         let mut ncch_buf = [0u8; 0x200];
         f.read_exact(&mut ncch_buf).map_err(|e| e.to_string())?;
         if &ncch_buf[0x100..0x104] != b"NCCH" {
@@ -227,13 +557,19 @@ pub fn inspect_rom(path: &Path) -> Result<RomInfo, String> {
             compiled_lib: None,
         });
     } else {
-        return Err("Format non reconnu : fournissez un dump déchiffré .3ds, .cci, .cxi ou .cia".into());
+        return Err(
+            "Format non reconnu : fournissez un dump déchiffré .3ds, .cci, .cxi ou .cia".into(),
+        );
     };
 
     let title_id_num = u64::from_le_bytes(ncch[0x108..0x110].try_into().unwrap());
     let title_id = format!("{title_id_num:016x}");
-    let maker_code = String::from_utf8_lossy(&ncch[0x110..0x112]).trim_matches('\0').to_string();
-    let product_code = String::from_utf8_lossy(&ncch[0x150..0x160]).trim_matches('\0').to_string();
+    let maker_code = String::from_utf8_lossy(&ncch[0x110..0x112])
+        .trim_matches('\0')
+        .to_string();
+    let product_code = String::from_utf8_lossy(&ncch[0x150..0x160])
+        .trim_matches('\0')
+        .to_string();
     let decrypted = (ncch[0x18f] & 0x04) != 0;
     let compiled_lib = compiled_lib_for(&title_id).map(|p| p.to_string_lossy().to_string());
 
@@ -250,8 +586,9 @@ pub fn inspect_rom(path: &Path) -> Result<RomInfo, String> {
 }
 
 pub fn analyze_rom(rom: &Path, recomp_bin: &Path) -> Result<String, String> {
-    let out = Command::new(recomp_bin)
-        .args(["analyze", &rom.to_string_lossy()])
+    let rom_s = rom.to_string_lossy().to_string();
+    let out = no_window(Command::new(recomp_bin))
+        .args(["analyze", &rom_s])
         .output()
         .map_err(|e| format!("Échec 3dsrecomp analyze : {e}"))?;
     let text = format!(
@@ -265,9 +602,30 @@ pub fn analyze_rom(rom: &Path, recomp_bin: &Path) -> Result<String, String> {
     Ok(text.trim().to_string())
 }
 
-pub fn build_rom(rom: &Path, recomp_bin: &Path) -> Result<String, String> {
-    let out = Command::new(recomp_bin)
-        .args(["build", &rom.to_string_lossy()])
+pub fn build_rom_with_compiler(
+    rom: &Path,
+    recomp_bin: &Path,
+    compiler: &CompilerSpec,
+) -> Result<String, String> {
+    let abs_rom = if rom.is_absolute() {
+        rom.to_path_buf()
+    } else {
+        env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(rom)
+    };
+    let rom_s = abs_rom.to_string_lossy().to_string();
+    let mut cmd = no_window(Command::new(recomp_bin));
+    cmd.args(["build", &rom_s]);
+    if let CompilerSpec::Zig(zig_dir) = compiler {
+        cmd.current_dir(zig_dir);
+        if cfg!(windows) {
+            cmd.env("CC", "./zig.exe cc");
+        } else {
+            cmd.env("CC", "./zig cc");
+        }
+    }
+    let out = cmd
         .output()
         .map_err(|e| format!("Échec 3dsrecomp build : {e}"))?;
     let text = format!(
@@ -287,7 +645,69 @@ pub fn launch_recomp(rom: &Path, zakuro_bin: &Path, fullscreen: bool) -> Result<
     if fullscreen {
         cmd.arg("--fullscreen");
     }
-    cmd.spawn().map(|_| ()).map_err(|e| format!("Impossible de lancer zakuro : {e}"))
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Impossible de lancer zakuro : {e}"))
+}
+
+pub fn pick_rom_file() -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.OpenFileDialog
+$dlg.Title = 'Select 3DS ROM'
+$dlg.Filter = '3DS ROM (*.3ds;*.cci;*.cxi;*.cia)|*.3ds;*.cci;*.cxi;*.cia|All files (*.*)|*.*'
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    Write-Output $dlg.FileName
+}
+"#;
+        let out = no_window(Command::new("powershell"))
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err("Impossible d'ouvrir le sélecteur de fichier".into());
+        }
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!p.is_empty()).then_some(p))
+    }
+    #[cfg(not(windows))]
+    {
+        let out = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Select 3DS ROM",
+                "--file-filter=3DS ROM | *.3ds *.cci *.cxi *.cia",
+            ])
+            .output()
+            .or_else(|_| {
+                Command::new("kdialog")
+                    .args(["--getopenfilename", ".", "*.3ds *.cci *.cxi *.cia"])
+                    .output()
+            })
+            .map_err(|e| format!("Sélecteur indisponible (zenity/kdialog) : {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!p.is_empty()).then_some(p))
+    }
+}
+
+pub fn ensure_default_zakuro_config(lang: &str) {
+    let p = zakuro_settings_path();
+    if p.is_file() {
+        return;
+    }
+    let mut cfg = ZakuroConfig::default();
+    cfg.language = if lang == "en" {
+        "english".into()
+    } else {
+        "french".into()
+    };
+    let _ = save_zakuro_config(&cfg);
 }
 
 fn strip_toml_comment(val: &str) -> &str {

@@ -15,9 +15,9 @@
 
 Construit avec **Tauri v2 + Rust + WebView système** (`opt-level = "z"`, `lto = true`, `strip = true`, zéro Chromium embarqué, binaire d'environ **3,5 Mo**), il détecte automatiquement la langue du système (**français** sur un système FR, **anglais** par défaut ailleurs) avec bascule manuelle `FR / EN`, et unifie deux modes :
 
-### 1. Recompilation 3DS native (`3dsrecomp` + `zakuro`) — Mode principal
+### 1. Recompilation 3DS native (`3dsrecomp` + `zakuro`) — Mode principal (Tout-en-un)
 
-- **100 % légal** : chaque utilisateur fournit son propre dump légal déchiffré (`.3ds`, `.cci`, `.cxi`, `.cia`), analysé et recompilé en natif (ARM11 → C) via `3dsrecomp` puis lancé avec `zakuro` (détails dans [recomp/README.md](recomp/README.md)).
+- **1 clic, zéro manipulation** : `3dsrecomp` et le runtime `zakuro` patché (licence MIT) sont directement inclus dans l'installateur Windows, le ZIP tout-en-un et l'AppImage Linux (et téléchargés automatiquement si vous utilisez le binaire portable seul). Si votre PC n'a pas de compilateur C, DropLight télécharge automatiquement **Zig 0.17.0** portable (SHA-256 vérifié, sans droits admin). Sélectionnez simplement votre dump légal déchiffré (`.3ds`, `.cci`, `.cxi`, `.cia`) et cliquez **Recompiler & Jouer**.
 - **Patch inclus [recomp/patches/zakuro-droplight.patch](recomp/patches/zakuro-droplight.patch)** :
   - **FXAA 3.11** post-process dans les backends Vulkan (`present.frag`) et OpenGL (`gl.rs`), activable via `filter = "fxaa"`.
   - **Mode 1 écran fusionné (`fused_pc`)** : plein écran sur l'écran du haut, **HUD PC translucide** discret en haut à droite, et **menu tactile centré** ouvrable à la volée et navigable à la manette ou au clavier (curseur stick/flèches, `A`/`Entrée` pour cliquer, `V`/`X` pour glisser, `B`/`²`/`L3`/`Éch` pour fermer).
@@ -64,14 +64,15 @@ Construit avec **Tauri v2 + Rust + WebView système** (`opt-level = "z"`, `lto =
 
 ## Téléchargement & Installation
 
-Téléchargez les binaires précompilés depuis la page [**GitHub Releases (`v0.2.4`)**](https://github.com/ataurinesber/droplight-kh3d/releases) :
+Téléchargez les binaires tout-en-un depuis [**GitHub Releases (`v0.3.0`)**](https://github.com/ataurinesber/droplight-kh3d/releases) :
 
 ### Windows
-- **Binaire portable (`.exe`)** : téléchargez `DropLight-KH3D-windows-x64-portable.exe`, placez-le dans le dossier de votre choix et lancez-le directement (requiert WebView2, préinstallé sur Windows 10/11).
-- **Installateur NSIS (`.exe`)** : téléchargez `DropLight-KH3D-windows-x64-setup.exe`, exécutez l'installateur et lancez **DropLight KH3D** depuis le menu Démarrer.
+- **ZIP tout-en-un (`.zip`, recommandé)** : téléchargez `DropLight-KH3D-windows-x64-allinone.zip`, extrayez où vous voulez et lancez `droplight-kh3d.exe` — inclut `3dsrecomp.exe` et `zakuro.exe` patché.
+- **Installateur NSIS (`.exe`)** : téléchargez `DropLight-KH3D-windows-x64-setup.exe`, exécutez l'installateur et lancez **DropLight KH3D** depuis le menu Démarrer (inclut `3dsrecomp.exe` et `zakuro.exe` patché).
+- **Binaire portable seul (`.exe`)** : téléchargez `DropLight-KH3D-windows-x64-portable.exe` (télécharge automatiquement `3dsrecomp.exe` et `zakuro.exe` au premier clic).
 
 ### Linux
-- **AppImage (`.AppImage`)** :
+- **AppImage tout-en-un (`.AppImage`)** : inclut `3dsrecomp` et `zakuro` patché :
   ```bash
   chmod +x DropLight-KH3D-linux-x86_64.AppImage
   ./DropLight-KH3D-linux-x86_64.AppImage

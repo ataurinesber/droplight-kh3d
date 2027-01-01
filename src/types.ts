@@ -60,6 +60,7 @@ export interface RomInfo {
 export interface RecompTools {
   recomp_bin: string | null;
   zakuro_bin: string | null;
+  c_compiler: string | null;
   lib_dir: string;
   settings_path: string;
 }

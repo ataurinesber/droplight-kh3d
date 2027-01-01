@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { COMMUNITY_MODS, t } from './i18n';
 import type {
   Config28,
@@ -155,6 +156,7 @@ export function App() {
   const [recompTools, setRecompTools] = useState<RecompTools | null>(null);
   const [recompCfg, setRecompCfg] = useState<ZakuroConfig | null>(null);
   const [recompLog, setRecompLog] = useState('');
+  const [recompProgress, setRecompProgress] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; kind: 'ok' | 'err' } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -226,6 +228,57 @@ export function App() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    void listen<string>('recomp-progress', (ev) => {
+      setRecompProgress(ev.payload);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handlePickRom = async () => {
+    try {
+      const picked = await invoke<string | null>('recomp_pick_rom');
+      if (!picked) return;
+      setRomPath(picked);
+      const info = await invoke<RomInfo>('recomp_inspect', { path: picked });
+      setRomInfo(info);
+      notify(`${info.product_code} (${info.title_id})`);
+      await refreshAll();
+    } catch (e) {
+      notify(String(e), 'err');
+    }
+  };
+
+  const handleAutoPlay = async (fullscreen: boolean) => {
+    const targetPath = romInfo?.path ?? romPath.trim();
+    if (!targetPath) {
+      await handlePickRom();
+      return;
+    }
+    setBusy(true);
+    setRecompProgress(romInfo?.compiled_lib ? tr.recompLaunch : tr.recompBuilding);
+    try {
+      const log = await invoke<string>('recomp_auto_play', {
+        path: targetPath,
+        fullscreen,
+        lang,
+      });
+      if (log) setRecompLog(log);
+      notify(fullscreen ? tr.recompLaunchFs : tr.recompLaunch);
+      await refreshAll();
+    } catch (e) {
+      notify(String(e), 'err');
+    } finally {
+      setBusy(false);
+      setRecompProgress(null);
+    }
+  };
 
   const updateSettings = async (patch: Partial<Settings>) => {
     const next = { ...settings, ...patch };
@@ -378,7 +431,7 @@ export function App() {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <span className="row-sub">v0.2.4</span>
+          <span className="row-sub">v0.3.0</span>
           <div className="lang-switch">
             <button className={lang === 'fr' ? 'active' : ''} onClick={() => void updateSettings({ language: 'fr' })}>
               FR
@@ -421,47 +474,47 @@ export function App() {
               <div className="hero-eyebrow">{tr.heroEyebrow}</div>
               <h1>{tr.heroTitle}</h1>
               <p>{tr.heroDesc}</p>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12, maxWidth: 680 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 240 }}
+                  placeholder={tr.recompRomPlaceholder}
+                  value={romPath}
+                  onChange={(e) => setRomPath(e.target.value)}
+                />
+                <button className="btn" disabled={busy} onClick={() => void handlePickRom()}>
+                  {tr.browseBtn}
+                </button>
+              </div>
               <div className="hero-actions">
-                {recompReady && romInfo ? (
-                  <>
-                    <button
-                      className="btn btn-primary"
-                      disabled={busy}
-                      onClick={() =>
-                        void invoke('recomp_launch', { path: romInfo.path, fullscreen: false })
-                          .then(() => notify(tr.recompLaunch))
-                          .catch((e) => notify(String(e), 'err'))
-                      }
-                    >
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <polygon points="6 4 20 12 6 20 6 4" />
-                      </svg>
-                      {tr.recompLaunch}
-                    </button>
-                    <button
-                      className="btn"
-                      disabled={busy}
-                      onClick={() =>
-                        void invoke('recomp_launch', { path: romInfo.path, fullscreen: true })
-                          .then(() => notify(tr.recompLaunchFs))
-                          .catch((e) => notify(String(e), 'err'))
-                      }
-                    >
-                      {tr.recompLaunchFs}
-                    </button>
-                  </>
-                ) : (
-                  <button className="btn btn-primary" onClick={() => setTab('recomp')}>
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <polygon points="6 4 20 12 6 20 6 4" />
-                    </svg>
-                    {tr.recompSetupBtn}
+                <button
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => void handleAutoPlay(false)}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <polygon points="6 4 20 12 6 20 6 4" />
+                  </svg>
+                  {!romPath.trim() && !romInfo
+                    ? tr.recompSetupBtn
+                    : romInfo?.compiled_lib
+                      ? tr.recompLaunch
+                      : tr.recompAutoPlay}
+                </button>
+                {(romInfo || romPath.trim()) && (
+                  <button className="btn" disabled={busy} onClick={() => void handleAutoPlay(true)}>
+                    {tr.recompAutoPlayFs}
                   </button>
                 )}
-                <button className="btn btn-ghost" onClick={() => void refreshAll()}>
+                <button className="btn btn-ghost" disabled={busy} onClick={() => void refreshAll()}>
                   {tr.refresh}
                 </button>
               </div>
+              {recompProgress && (
+                <div style={{ marginTop: 10 }}>
+                  <span className="pill warn">{recompProgress}</span>
+                </div>
+              )}
             </section>
 
             <section className="grid-4">
@@ -607,6 +660,9 @@ export function App() {
                   value={romPath}
                   onChange={(e) => setRomPath(e.target.value)}
                 />
+                <button className="btn" disabled={busy} onClick={() => void handlePickRom()}>
+                  {tr.browseBtn}
+                </button>
                 <button
                   className="btn"
                   disabled={!romPath.trim() || busy}
@@ -635,60 +691,78 @@ export function App() {
                   </span>
                 </div>
               )}
+              <div className="chip-row" style={{ marginTop: 4 }}>
+                <span className={`pill ${recompTools?.recomp_bin ? 'ok' : 'warn'}`}>
+                  3dsrecomp: {recompTools?.recomp_bin ? 'OK' : 'Auto'}
+                </span>
+                <span className={`pill ${recompTools?.zakuro_bin ? 'ok' : 'warn'}`}>
+                  zakuro: {recompTools?.zakuro_bin ? 'OK' : 'Auto'}
+                </span>
+                <span className={`pill ${recompTools?.c_compiler ? 'ok' : 'warn'}`}>
+                  C: {recompTools?.c_compiler ?? 'Auto (Zig)'}
+                </span>
+              </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
                 <button
                   className="btn btn-primary"
-                  disabled={!romInfo || !recompTools?.zakuro_bin || busy}
-                  onClick={() =>
-                    void invoke('recomp_launch', { path: romInfo!.path, fullscreen: false })
-                      .then(() => notify(tr.recompLaunch))
-                      .catch((e) => notify(String(e), 'err'))
-                  }
+                  disabled={(!romInfo && !romPath.trim()) || busy}
+                  onClick={() => void handleAutoPlay(false)}
                 >
-                  {tr.recompLaunch}
+                  {romInfo?.compiled_lib ? tr.recompLaunch : tr.recompAutoPlay}
                 </button>
                 <button
                   className="btn"
-                  disabled={!romInfo || !recompTools?.zakuro_bin || busy}
-                  onClick={() =>
-                    void invoke('recomp_launch', { path: romInfo!.path, fullscreen: true })
-                      .then(() => notify(tr.recompLaunchFs))
-                      .catch((e) => notify(String(e), 'err'))
-                  }
+                  disabled={(!romInfo && !romPath.trim()) || busy}
+                  onClick={() => void handleAutoPlay(true)}
                 >
                   {tr.recompLaunchFs}
                 </button>
                 <button
                   className="btn"
-                  disabled={!romInfo || !recompTools?.recomp_bin || busy}
+                  disabled={(!romInfo && !romPath.trim()) || busy}
                   onClick={() => {
+                    const p = romInfo?.path ?? romPath.trim();
                     setBusy(true);
-                    void invoke<string>('recomp_analyze', { path: romInfo!.path })
+                    setRecompProgress('Analyzing ROM…');
+                    void invoke<string>('recomp_analyze', { path: p })
                       .then((txt) => setRecompLog(txt))
                       .catch((e) => notify(String(e), 'err'))
-                      .finally(() => setBusy(false));
+                      .finally(() => {
+                        setBusy(false);
+                        setRecompProgress(null);
+                      });
                   }}
                 >
                   {tr.recompAnalyze}
                 </button>
                 <button
                   className="btn"
-                  disabled={!romInfo || !recompTools?.recomp_bin || busy}
+                  disabled={(!romInfo && !romPath.trim()) || busy}
                   onClick={() => {
+                    const p = romInfo?.path ?? romPath.trim();
                     setBusy(true);
+                    setRecompProgress(tr.recompBuilding);
                     notify(tr.recompBuilding);
-                    void invoke<string>('recomp_build', { path: romInfo!.path })
+                    void invoke<string>('recomp_build', { path: p })
                       .then((txt) => {
                         setRecompLog(txt);
                         return refreshAll();
                       })
                       .catch((e) => notify(String(e), 'err'))
-                      .finally(() => setBusy(false));
+                      .finally(() => {
+                        setBusy(false);
+                        setRecompProgress(null);
+                      });
                   }}
                 >
                   {tr.recompBuild}
                 </button>
               </div>
+              {recompProgress && (
+                <div style={{ marginTop: 10 }}>
+                  <span className="pill warn">{recompProgress}</span>
+                </div>
+              )}
               {recompLog && (
                 <pre className="code-box" style={{ marginTop: 12, whiteSpace: 'pre-wrap', maxHeight: 220, overflow: 'auto' }}>
                   {recompLog}

@@ -10,8 +10,38 @@ on:
 permissions:
   contents: read
 
+env:
+  RECOMP_COMMIT: b06b83319bc8431c2256c5d5ec1176d2c467f12f
+  ZAKURO_COMMIT: 4a353d9d0f6bbd4f59a4b8ef5f5f4808c63138ac
+
 jobs:
+  shaders:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install glslangValidator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y glslang-tools
+
+      - name: Patch Zakuro shader & compile SPIR-V
+        run: |
+          git clone https://github.com/fearkov/zakuro.git _zakuro
+          git -C _zakuro checkout "$ZAKURO_COMMIT"
+          git -C _zakuro apply --ignore-whitespace "$PWD/recomp/patches/zakuro-droplight.patch"
+          mkdir -p _spv
+          glslangValidator -V _zakuro/crates/zakuro-gpu/shaders/present.frag -o _spv/present.frag.spv
+          glslangValidator -V -DSTEREO _zakuro/crates/zakuro-gpu/shaders/present.frag -o _spv/present_stereo.frag.spv
+          ls -lh _spv
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zakuro-shaders
+          path: _spv/*.spv
+
   build:
+    needs: shaders
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +56,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Download patched Zakuro SPIR-V shaders
+        uses: actions/download-artifact@v4
+        with:
+          name: zakuro-shaders
+          path: _spv
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -35,11 +71,61 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Linux Tauri dependencies
+      - name: Install Linux Tauri & Zakuro dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libsoup-3.0-dev libssl-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libsoup-3.0-dev libssl-dev libasound2-dev libdrm-dev libudev-dev libwayland-dev pkg-config
+
+      - name: Build bundled 3dsrecomp & patched zakuro (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p _tools src-tauri/bin
+          git clone https://github.com/fearkov/3dsrecomp.git _tools/3dsrecomp
+          git -C _tools/3dsrecomp checkout "$RECOMP_COMMIT"
+          cargo build --release --manifest-path _tools/3dsrecomp/Cargo.toml
+          cp _tools/3dsrecomp/target/release/3dsrecomp src-tauri/bin/3dsrecomp
+          cp _tools/3dsrecomp/LICENSE src-tauri/bin/LICENSE-3dsrecomp.txt
+          rm -rf _tools/3dsrecomp
+
+          git clone https://github.com/fearkov/zakuro.git _tools/zakuro
+          git -C _tools/zakuro checkout "$ZAKURO_COMMIT"
+          git -C _tools/zakuro apply --ignore-whitespace "$PWD/recomp/patches/zakuro-droplight.patch"
+          cp _spv/present.frag.spv _tools/zakuro/crates/zakuro-gpu/shaders/present.frag.spv
+          cp _spv/present_stereo.frag.spv _tools/zakuro/crates/zakuro-gpu/shaders/present_stereo.frag.spv
+          cargo build --release --locked -p zakuro --manifest-path _tools/zakuro/Cargo.toml
+          cp _tools/zakuro/target/release/zakuro src-tauri/bin/zakuro
+          cp _tools/zakuro/LICENSE src-tauri/bin/LICENSE-zakuro.txt
+          rm -rf _tools/zakuro _spv
+          chmod +x src-tauri/bin/3dsrecomp src-tauri/bin/zakuro
+          ls -lh src-tauri/bin
+
+      - name: Build bundled 3dsrecomp & patched zakuro (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path _tools, src-tauri/bin | Out-Null
+          git clone https://github.com/fearkov/3dsrecomp.git _tools/3dsrecomp
+          git -C _tools/3dsrecomp checkout $env:RECOMP_COMMIT
+          cargo build --release --manifest-path _tools/3dsrecomp/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item _tools/3dsrecomp/target/release/3dsrecomp.exe src-tauri/bin/3dsrecomp.exe
+          Copy-Item _tools/3dsrecomp/LICENSE src-tauri/bin/LICENSE-3dsrecomp.txt
+          Remove-Item -Recurse -Force _tools/3dsrecomp
+
+          git clone https://github.com/fearkov/zakuro.git _tools/zakuro
+          git -C _tools/zakuro checkout $env:ZAKURO_COMMIT
+          git -C _tools/zakuro apply --ignore-whitespace "$PWD\recomp\patches\zakuro-droplight.patch"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item _spv/present.frag.spv _tools/zakuro/crates/zakuro-gpu/shaders/present.frag.spv -Force
+          Copy-Item _spv/present_stereo.frag.spv _tools/zakuro/crates/zakuro-gpu/shaders/present_stereo.frag.spv -Force
+          cargo build --release --locked -p zakuro --manifest-path _tools/zakuro/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item _tools/zakuro/target/release/zakuro.exe src-tauri/bin/zakuro.exe
+          Copy-Item _tools/zakuro/LICENSE src-tauri/bin/LICENSE-zakuro.txt
+          Remove-Item -Recurse -Force _tools/zakuro, _spv
+          Get-ChildItem src-tauri/bin
 
       - name: Install frontend dependencies
         run: npm ci
@@ -59,6 +145,8 @@ jobs:
         run: |
           mkdir -p release-assets
           cp src-tauri/target/release/droplight-kh3d release-assets/DropLight-KH3D-linux-x86_64
+          cp src-tauri/bin/3dsrecomp release-assets/3dsrecomp-linux-x64
+          cp src-tauri/bin/zakuro release-assets/zakuro-linux-x64
           APPIMG=$(ls src-tauri/target/release/bundle/appimage/*.AppImage | head -n 1)
           cp "$APPIMG" release-assets/DropLight-KH3D-linux-x86_64.AppImage
           ls -lh release-assets
@@ -67,8 +155,17 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          New-Item -ItemType Directory -Force -Path release-assets, _bundle_win/bin | Out-Null
           Copy-Item src-tauri/target/release/droplight-kh3d.exe release-assets/DropLight-KH3D-windows-x64-portable.exe
+          Copy-Item src-tauri/bin/3dsrecomp.exe release-assets/3dsrecomp-windows-x64.exe
+          Copy-Item src-tauri/bin/zakuro.exe release-assets/zakuro-windows-x64.exe
+          Copy-Item src-tauri/target/release/droplight-kh3d.exe _bundle_win/droplight-kh3d.exe
+          Copy-Item src-tauri/bin/3dsrecomp.exe _bundle_win/bin/3dsrecomp.exe
+          Copy-Item src-tauri/bin/zakuro.exe _bundle_win/bin/zakuro.exe
+          Copy-Item LICENSE _bundle_win/LICENSE.txt
+          Copy-Item src-tauri/bin/LICENSE-3dsrecomp.txt _bundle_win/LICENSE-3dsrecomp.txt
+          Copy-Item src-tauri/bin/LICENSE-zakuro.txt _bundle_win/LICENSE-zakuro.txt
+          Compress-Archive -Path _bundle_win/* -DestinationPath release-assets/DropLight-KH3D-windows-x64-allinone.zip -Force
           $nsis = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
           Copy-Item $nsis.FullName release-assets/DropLight-KH3D-windows-x64-setup.exe
           Get-ChildItem release-assets

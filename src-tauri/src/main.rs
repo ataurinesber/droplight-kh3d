@@ -8,6 +8,7 @@ mod stripper;
 
 use serde::Serialize;
 use std::{fs, path::PathBuf};
+use tauri::Emitter;
 
 #[derive(Serialize)]
 struct ModEntry {
@@ -420,33 +421,107 @@ fn recomp_inspect(path: String) -> Result<recomp::RomInfo, String> {
 }
 
 #[tauri::command]
-async fn recomp_analyze(path: String) -> Result<String, String> {
-    let s = launcher::load_settings();
-    let tools = recomp::detect_tools(s.recomp_bin.as_deref(), s.zakuro_bin.as_deref());
-    let bin = PathBuf::from(tools.recomp_bin.ok_or("Binaire 3dsrecomp introuvable")?);
-    let rom = PathBuf::from(path.trim());
-    tauri::async_runtime::spawn_blocking(move || recomp::analyze_rom(&rom, &bin))
+async fn recomp_pick_rom() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(recomp::pick_rom_file)
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn recomp_build(path: String) -> Result<String, String> {
+async fn recomp_analyze(app: tauri::AppHandle, path: String) -> Result<String, String> {
     let s = launcher::load_settings();
-    let tools = recomp::detect_tools(s.recomp_bin.as_deref(), s.zakuro_bin.as_deref());
-    let bin = PathBuf::from(tools.recomp_bin.ok_or("Binaire 3dsrecomp introuvable")?);
     let rom = PathBuf::from(path.trim());
-    tauri::async_runtime::spawn_blocking(move || recomp::build_rom(&rom, &bin))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let (recomp_bin, _) =
+            recomp::ensure_tools(s.recomp_bin.as_deref(), s.zakuro_bin.as_deref(), |msg| {
+                let _ = app.emit("recomp-progress", msg);
+            })?;
+        let _ = app.emit("recomp-progress", "Analyzing ROM…");
+        recomp::analyze_rom(&rom, &recomp_bin)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn recomp_launch(path: String, fullscreen: bool) -> Result<(), String> {
+async fn recomp_build(app: tauri::AppHandle, path: String) -> Result<String, String> {
     let s = launcher::load_settings();
-    let tools = recomp::detect_tools(s.recomp_bin.as_deref(), s.zakuro_bin.as_deref());
-    let bin = PathBuf::from(tools.zakuro_bin.ok_or("Runtime zakuro introuvable")?);
-    recomp::launch_recomp(&PathBuf::from(path.trim()), &bin, fullscreen)
+    let rom = PathBuf::from(path.trim());
+    tauri::async_runtime::spawn_blocking(move || {
+        let (recomp_bin, _) =
+            recomp::ensure_tools(s.recomp_bin.as_deref(), s.zakuro_bin.as_deref(), |msg| {
+                let _ = app.emit("recomp-progress", msg);
+            })?;
+        let cc = recomp::ensure_c_compiler(|msg| {
+            let _ = app.emit("recomp-progress", msg);
+        })?;
+        let _ = app.emit("recomp-progress", "Recompiling ROM (ARM11 → C → native)…");
+        recomp::build_rom_with_compiler(&rom, &recomp_bin, &cc)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn recomp_auto_play(
+    app: tauri::AppHandle,
+    path: String,
+    fullscreen: bool,
+    lang: Option<String>,
+) -> Result<String, String> {
+    let s = launcher::load_settings();
+    let rom = PathBuf::from(path.trim());
+    let ui_lang = lang.unwrap_or_else(|| "en".into());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = app.emit("recomp-progress", "Checking ROM…");
+        let info = recomp::inspect_rom(&rom)?;
+        let mut updated = launcher::load_settings();
+        updated.rom_path = Some(info.path.clone());
+        let _ = launcher::save_settings(&updated);
+
+        let (recomp_bin, zakuro_bin) =
+            recomp::ensure_tools(s.recomp_bin.as_deref(), s.zakuro_bin.as_deref(), |msg| {
+                let _ = app.emit("recomp-progress", msg);
+            })?;
+
+        let mut build_log = String::new();
+        if info.compiled_lib.is_none() {
+            let cc = recomp::ensure_c_compiler(|msg| {
+                let _ = app.emit("recomp-progress", msg);
+            })?;
+            let _ = app.emit(
+                "recomp-progress",
+                "Recompiling ROM (ARM11 → C → native, first time only)…",
+            );
+            build_log = recomp::build_rom_with_compiler(&rom, &recomp_bin, &cc)?;
+        }
+
+        recomp::ensure_default_zakuro_config(&ui_lang);
+        let _ = app.emit("recomp-progress", "Launching KH3D…");
+        recomp::launch_recomp(&rom, &zakuro_bin, fullscreen)?;
+        Ok(build_log)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn recomp_launch(
+    app: tauri::AppHandle,
+    path: String,
+    fullscreen: bool,
+) -> Result<(), String> {
+    let s = launcher::load_settings();
+    let rom = PathBuf::from(path.trim());
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, zakuro_bin) =
+            recomp::ensure_tools(s.recomp_bin.as_deref(), s.zakuro_bin.as_deref(), |msg| {
+                let _ = app.emit("recomp-progress", msg);
+            })?;
+        recomp::launch_recomp(&rom, &zakuro_bin, fullscreen)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -494,9 +569,11 @@ fn main() {
             list_mods,
             toggle_mod,
             recomp_tools,
+            recomp_pick_rom,
             recomp_inspect,
             recomp_analyze,
             recomp_build,
+            recomp_auto_play,
             recomp_launch,
             recomp_get_config,
             recomp_save_config
