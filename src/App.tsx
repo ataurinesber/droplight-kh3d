@@ -369,7 +369,7 @@ export function App() {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <span className="row-sub">v0.2.0</span>
+          <span className="row-sub">v0.2.1</span>
           <div className="lang-switch">
             <button className={lang === 'fr' ? 'active' : ''} onClick={() => void updateSettings({ language: 'fr' })}>
               FR
@@ -461,10 +461,12 @@ export function App() {
             <section className="card">
               <h2 className="card-title">{tr.sourceTitle}</h2>
               <div className="grid-2">
-                <div className="card" style={{ borderColor: 'rgba(253, 230, 138, 0.35)' }}>
+                <div className="card" style={{ borderColor: gameDir ? 'rgba(253, 230, 138, 0.35)' : undefined }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <strong>{tr.sourceSteamTitle}</strong>
-                    <span className="pill ok">{tr.statActive}</span>
+                    <span className={`pill ${gameDir ? 'ok' : 'warn'}`}>
+                      {gameDir ? tr.statActive : tr.soonBadge}
+                    </span>
                   </div>
                   <div className="row-sub" style={{ marginTop: 6 }}>{tr.sourceSteamDesc}</div>
                 </div>
