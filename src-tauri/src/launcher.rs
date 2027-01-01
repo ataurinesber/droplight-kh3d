@@ -69,25 +69,21 @@ pub fn save_settings(s: &Settings) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-pub fn launch(info: &SteamInfo, direct: bool) -> Result<(), String> {
-    if direct {
-        #[cfg(windows)]
-        {
+pub fn launch(info: &SteamInfo, via_steam: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if !via_steam {
             let game = info.game_dir.as_ref().ok_or("Installation introuvable")?;
+            let appid = game.join("steam_appid.txt");
+            if !appid.is_file() {
+                fs::write(&appid, format!("{APP_ID}\n")).map_err(|e| e.to_string())?;
+            }
             Command::new(game.join("KINGDOM HEARTS Dream Drop Distance.exe"))
                 .current_dir(game)
                 .spawn()
                 .map_err(|e| e.to_string())?;
             return Ok(());
         }
-        #[cfg(not(windows))]
-        {
-            return Err("Lancement direct disponible sous Windows".into());
-        }
-    }
-    #[cfg(windows)]
-    {
-        let _ = info;
         Command::new("cmd")
             .args(["/C", "start", "", &format!("steam://rungameid/{APP_ID}")])
             .spawn()
@@ -96,6 +92,9 @@ pub fn launch(info: &SteamInfo, direct: bool) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        if via_steam {
+            return Err("Lancement direct disponible sous Windows".into());
+        }
         let res = if info.kind == "flatpak" {
             Command::new("flatpak")
                 .args(["run", "com.valvesoftware.Steam", "-applaunch", APP_ID])
@@ -186,11 +185,19 @@ pub fn create_shortcut(info: &SteamInfo) -> Result<PathBuf, String> {
     }
     #[cfg(windows)]
     {
+        let appid = g.join("steam_appid.txt");
+        if !appid.is_file() {
+            fs::write(&appid, format!("{APP_ID}\n")).map_err(|e| e.to_string())?;
+        }
         let base = dirs::desktop_dir().unwrap_or_else(|| g.clone());
         let p = base.join("DropLight KH3D.bat");
+        let dir = g.to_string_lossy().replace('/', "\\");
+        let clean = dir.strip_prefix(r"\\?\").unwrap_or(&dir);
         fs::write(
             &p,
-            format!("@echo off\r\nstart \"\" steam://rungameid/{APP_ID}\r\n"),
+            format!(
+                "@echo off\r\nstart \"\" /D \"{clean}\" \"KINGDOM HEARTS Dream Drop Distance.exe\"\r\n"
+            ),
         )
         .map_err(|e| e.to_string())?;
         Ok(p)

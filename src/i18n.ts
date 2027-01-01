@@ -55,7 +55,7 @@ export const TEXT = {
     heroDesc:
       'Lance le jeu directement sans le launcher officiel, libère ~19 Go en retirant 0.2 Birth by Sleep et χ Back Cover, édite config28.dat et gère tes mods QoL.',
     launchBtn: 'Lancer Dream Drop Distance',
-    launchDirectBtn: 'Lancer EXE direct',
+    launchDirectBtn: 'Lancer via Steam',
     refresh: 'Actualiser',
     statGame: 'Installation',
     statClean: 'Récupérable',
@@ -221,7 +221,7 @@ export const TEXT = {
     heroDesc:
       'Launch directly without the official menu, reclaim ~19 GB by removing 0.2 Birth by Sleep and χ Back Cover, edit config28.dat, and manage QoL mods.',
     launchBtn: 'Launch Dream Drop Distance',
-    launchDirectBtn: 'Launch EXE directly',
+    launchDirectBtn: 'Launch via Steam',
     refresh: 'Refresh',
     statGame: 'Install',
     statClean: 'Reclaimable',

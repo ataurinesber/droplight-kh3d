@@ -79,7 +79,15 @@ fn choose_game(path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn clean_game(path: String, targets: Vec<String>) -> Result<u64, String> {
-    stripper::strip_game(&PathBuf::from(path), &targets)
+    let dir = PathBuf::from(path);
+    let freed = stripper::strip_game(&dir, &targets)?;
+    let removed_launcher = targets
+        .iter()
+        .any(|t| t == "Image/Launcher28" || t == "STEAM/KH3D/Launcher");
+    if removed_launcher && !dir.join("steam_appid.txt").is_file() {
+        let _ = fs::write(dir.join("steam_appid.txt"), format!("{}\n", steam::APP_ID));
+    }
+    Ok(freed)
 }
 
 #[tauri::command]

@@ -370,7 +370,7 @@ export function App() {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <span className="row-sub">v0.2.2</span>
+          <span className="row-sub">v0.2.3</span>
           <div className="lang-switch">
             <button className={lang === 'fr' ? 'active' : ''} onClick={() => void updateSettings({ language: 'fr' })}>
               FR

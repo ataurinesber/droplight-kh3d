@@ -67,7 +67,7 @@ Construit avec **Tauri v2 + Rust + WebView système** (`opt-level = "z"`, `lto =
 
 ## Téléchargement & Installation
 
-Téléchargez les binaires précompilés depuis la page [**GitHub Releases (`v0.2.2`)**](https://github.com/ataurinesber/droplight-kh3d/releases) :
+Téléchargez les binaires précompilés depuis la page [**GitHub Releases (`v0.2.3`)**](https://github.com/ataurinesber/droplight-kh3d/releases) :
 
 ### Windows
 - **Installateur NSIS (`.exe`)** : téléchargez `DropLight-KH3D-windows-x64-setup.exe`, exécutez l'installateur et lancez **DropLight KH3D** depuis le menu Démarrer.
