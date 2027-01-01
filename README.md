@@ -64,7 +64,7 @@ Built with **Tauri v2 + Rust + system WebView** (`opt-level = "z"`, `lto = true`
 
 ## Download & Installation
 
-Download prebuilt all-in-one binaries from [**GitHub Releases (`v0.3.0`)**](https://github.com/ataurinesber/droplight-kh3d/releases):
+Download prebuilt all-in-one binaries from [**GitHub Releases (`v0.3.1`)**](https://github.com/ataurinesber/droplight-kh3d/releases):
 
 ### Windows
 - **All-in-One ZIP (`.zip`, recommended)**: download `DropLight-KH3D-windows-x64-allinone.zip`, extract anywhere, and run `droplight-kh3d.exe` — includes `3dsrecomp.exe` and patched `zakuro.exe`.
