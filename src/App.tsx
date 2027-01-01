@@ -643,6 +643,7 @@ export function App() {
                 <div className="stat-label">{tr.recompLayout}</div>
                 <div className="chip-row" style={{ marginTop: 6 }}>
                   {([
+                    ['fused_pc', lang === 'fr' ? '1 écran fusionné (PC HUD)' : 'Fused 1-screen (PC HUD)'],
                     ['single_hud', lang === 'fr' ? '1 écran + Mini-HUD' : '1 screen + Mini-HUD'],
                     ['top_only', lang === 'fr' ? '1 écran pur' : 'Top screen only'],
                     ['large_top', lang === 'fr' ? 'Grand haut + bas' : 'Large top + bottom'],

@@ -47,7 +47,7 @@ impl Default for ZakuroConfig {
             language: "french".into(),
             resolution: 3,
             scale: 2,
-            layout: "single_hud".into(),
+            layout: "fused_pc".into(),
             top_shape: "console".into(),
             filter: "fxaa".into(),
             frame_interpolation: false,

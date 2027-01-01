@@ -77,19 +77,23 @@ index 57b6c42..80c09c2 100644
      if (max(covered.x, covered.y) <= 1.001) {
          vec2 texel = uv * size;
 diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
-index 065ec3d..8196b59 100644
+index 065ec3d..c145410 100644
 --- a/crates/zakuro-gpu/src/backend/mod.rs
 +++ b/crates/zakuro-gpu/src/backend/mod.rs
-@@ -104,6 +104,8 @@ pub enum ScreenLayout {
+@@ -104,6 +104,12 @@ pub enum ScreenLayout {
      BottomOnly,
      /// the top screen big, the bottom one small at its lower right
      LargeTop,
 +    /// full-bleed top screen with a compact lower-right mini-HUD overlay of the bottom screen
 +    SingleHud,
++    /// pure single-screen mode (bottom screen hidden; translucent PC HUD overlay only)
++    FusedPc,
++    /// fused PC mode while the centered bottom-screen menu overlay is open
++    FusedMenu,
  }
  
  /// the orientation of both screens, north is up
-@@ -163,6 +165,8 @@ pub enum ScreenFilter {
+@@ -163,6 +169,8 @@ pub enum ScreenFilter {
      Sharp,
      /// every pixel a square of the nearest one
      Pixels,
@@ -98,7 +102,7 @@ index 065ec3d..8196b59 100644
  }
  
  impl ScreenFilter {
-@@ -172,6 +176,7 @@ impl ScreenFilter {
+@@ -172,6 +180,7 @@ impl ScreenFilter {
              ScreenFilter::Smooth => 0,
              ScreenFilter::Pixels => 1,
              ScreenFilter::Sharp => 2,
@@ -106,19 +110,20 @@ index 065ec3d..8196b59 100644
          }
      }
  }
-@@ -187,7 +192,7 @@ impl ScreenLayout {
+@@ -187,7 +196,7 @@ impl ScreenLayout {
          match self {
              ScreenLayout::Stacked => (top_width.max(320.0), 480.0),
              ScreenLayout::SideBySide => (top_width + 320.0, 240.0),
 -            ScreenLayout::TopOnly => (top_width, 240.0),
-+            ScreenLayout::TopOnly | ScreenLayout::SingleHud => (top_width, 240.0),
++            ScreenLayout::TopOnly | ScreenLayout::SingleHud | ScreenLayout::FusedPc | ScreenLayout::FusedMenu => (top_width, 240.0),
              ScreenLayout::BottomOnly => (320.0, 240.0),
              ScreenLayout::LargeTop => (top_width + LARGE_TOP_BOTTOM.0 as f32, 240.0),
          }
-@@ -249,6 +254,16 @@ pub fn layout(window_width: u32, window_height: u32, arrangement: ScreenLayout,
+@@ -249,7 +258,27 @@ pub fn layout(window_width: u32, window_height: u32, arrangement: ScreenLayout,
                  height: 240.0 * small,
              })
          }
+-        ScreenLayout::TopOnly => None,
 +        ScreenLayout::SingleHud => {
 +            let pip_w = (top_w * 0.27).min(128.0);
 +            let pip_h = pip_w * 0.75;
@@ -129,37 +134,58 @@ index 065ec3d..8196b59 100644
 +                height: pip_h * scale,
 +            })
 +        }
-         ScreenLayout::TopOnly => None,
++        ScreenLayout::FusedMenu => {
++            let menu_h = 240.0 * 0.72;
++            let menu_w = menu_h * (320.0 / 240.0);
++            Some(Viewport {
++                x: ((top_w - menu_w) * 0.5) * scale,
++                y: ((240.0 - menu_h) * 0.5) * scale,
++                width: menu_w * scale,
++                height: menu_h * scale,
++            })
++        }
++        ScreenLayout::TopOnly | ScreenLayout::FusedPc => None,
          ScreenLayout::BottomOnly => Some(Viewport {
              x: 0.0,
+             y: 0.0,
 diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
-index a6fbe3a..5cd6daf 100644
+index a6fbe3a..adc3c4d 100644
 --- a/crates/zakuro/src/lib.rs
 +++ b/crates/zakuro/src/lib.rs
-@@ -157,6 +157,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+@@ -157,6 +157,11 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
          wireless_reboot: None,
          maximized_before_full_screen: false,
          resize_after_full_screen: false,
 +        touch_macro: None,
 +        peek_layout: None,
++        fused_menu_open: false,
++        fused_hud_visible: true,
++        virtual_cursor: (160.0, 120.0),
      };
  
      if let Some(frames) = app.options.headless {
-@@ -481,6 +483,8 @@ struct App {
+@@ -481,6 +486,11 @@ struct App {
      /// the layout or the scale changed while the window was full screen, which kept its size,
      /// so leaving full screen fits the window to them
      resize_after_full_screen: bool,
 +    touch_macro: Option<(u16, u16, u16, u16, u8, u8)>,
 +    peek_layout: Option<Screens>,
++    fused_menu_open: bool,
++    fused_hud_visible: bool,
++    virtual_cursor: (f32, f32),
  }
  
  /// how long each step of the loop took, its mean and its longest
-@@ -854,6 +858,17 @@ impl App {
+@@ -854,9 +864,28 @@ impl App {
              // fast forward while it's held
              self.fast_forward_key = pressed && self.game.is_some();
          }
 +        if code == KeyCode::Backquote && !event.repeat && self.active.no_touch_controls && self.game.is_some() {
-+            if pressed && self.peek_layout.is_none() {
++            if self.layout == Screens::FusedPc {
++                if pressed {
++                    self.toggle_fused_menu();
++                }
++            } else if pressed && self.peek_layout.is_none() {
 +                self.peek_layout = Some(self.layout);
 +                self.set_layout(Screens::BottomOnly);
 +            } else if !pressed {
@@ -172,16 +198,38 @@ index a6fbe3a..5cd6daf 100644
          if pressed && !event.repeat {
              match code {
                  KeyCode::Escape if self.game.is_some() => {
-@@ -865,11 +880,19 @@ impl App {
++                    if self.fused_menu_open {
++                        self.toggle_fused_menu();
++                        return;
++                    }
+                     self.menus.menu_open = !self.menus.menu_open;
+                     self.keyboard.release();
+                     return;
+@@ -865,11 +894,32 @@ impl App {
                      self.paused = !self.paused;
                      log::info!("{}", if self.paused { "paused" } else { "resumed" });
                  }
-+                KeyCode::F6 => {
-+                    let next = if self.layout == Screens::SingleHud { Screens::TopOnly } else { Screens::SingleHud };
-+                    self.set_layout(next);
+-                KeyCode::F9 => self.set_layout(self.active.layout.next()),
+-                KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
++                KeyCode::F4 if self.game.is_some() && self.layout == Screens::FusedPc => {
++                    self.toggle_fused_menu();
 +                }
-                 KeyCode::F9 => self.set_layout(self.active.layout.next()),
-                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
++                KeyCode::F6 => {
++                    if self.layout == Screens::FusedPc {
++                        self.fused_hud_visible = !self.fused_hud_visible;
++                    } else {
++                        let next = if self.layout == Screens::SingleHud { Screens::TopOnly } else { Screens::SingleHud };
++                        self.set_layout(next);
++                    }
++                }
++                KeyCode::F9 => {
++                    self.fused_menu_open = false;
++                    self.set_layout(self.active.layout.next());
++                }
++                KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => {
++                    self.fused_menu_open = false;
++                    self.set_layout(self.active.layout.other_screen());
++                }
                  KeyCode::F11 => self.toggle_fullscreen(),
                  KeyCode::F5 if self.game.is_some() => self.save_state(),
                  KeyCode::F8 if self.game.is_some() => self.load_state(),
@@ -192,7 +240,45 @@ index a6fbe3a..5cd6daf 100644
                  _ => {}
              }
          }
-@@ -1448,12 +1471,32 @@ impl App {
+@@ -898,10 +948,28 @@ impl App {
+             } else if button == gilrs::Button::Mode && self.game.is_some() {
+                 self.menus.menu_open = !self.menus.menu_open;
+                 self.keyboard.release();
++            } else if button == gilrs::Button::LeftThumb && self.game.is_some() && self.active.no_touch_controls && self.layout == Screens::FusedPc {
++                self.toggle_fused_menu();
+             }
+         }
+     }
+ 
++    fn effective_screen_layout(&self) -> ScreenLayout {
++        if self.layout == Screens::FusedPc && self.fused_menu_open {
++            ScreenLayout::FusedMenu
++        } else {
++            self.layout.screens()
++        }
++    }
++
++    fn toggle_fused_menu(&mut self) {
++        self.fused_menu_open = !self.fused_menu_open;
++        let next = self.effective_screen_layout();
++        if let Some(backend) = &mut self.backend {
++            backend.set_layout(next);
++        }
++    }
++
+     /// is the pointer busy w/ something other than the game
+     fn pointer_taken(&self, consumed: bool) -> bool {
+         consumed || self.game.is_none() || self.menus.menu_open || self.gui.as_ref().is_some_and(Gui::wants_pointer)
+@@ -912,7 +980,7 @@ impl App {
+         let Some(window) = &self.window else { return };
+         let size = window.inner_size();
+         // the window shows the top screen alone while the bottom one is on the second display
+-        let shown = if self.backend.as_ref().is_some_and(Backend::second_display_shown) { ScreenLayout::TopOnly } else { self.layout.screens() };
++        let shown = if self.backend.as_ref().is_some_and(Backend::second_display_shown) { ScreenLayout::TopOnly } else { self.effective_screen_layout() };
+         let (_, bottom) = layout(size.width, size.height, shown, self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
+         // w/ the top screen alone there's nothing to touch
+         let Some(bottom) = bottom else {
+@@ -1448,12 +1516,55 @@ impl App {
              self.keyboard.touch(backend.second_display_touch());
          }
          let Some(game) = &mut self.game else { return };
@@ -204,7 +290,30 @@ index a6fbe3a..5cd6daf 100644
              None => self.gamepads.apply(self.keyboard.state()),
          };
 +        if self.active.no_touch_controls {
-+            if self.touch_macro.is_none() && input.buttons.contains(zakuro_core::services::hid::PadState::ZL) {
++            if self.layout == Screens::FusedPc && self.fused_menu_open {
++                use zakuro_core::services::hid::PadState;
++                let mut dx = input.circle_x;
++                let mut dy = -input.circle_y;
++                if input.buttons.contains(PadState::LEFT) { dx -= 1.0; }
++                if input.buttons.contains(PadState::RIGHT) { dx += 1.0; }
++                if input.buttons.contains(PadState::UP) { dy -= 1.0; }
++                if input.buttons.contains(PadState::DOWN) { dy += 1.0; }
++                if dx.abs() > 0.15 { self.virtual_cursor.0 = (self.virtual_cursor.0 + dx * 4.5).clamp(0.0, 319.0); }
++                if dy.abs() > 0.15 { self.virtual_cursor.1 = (self.virtual_cursor.1 + dy * 4.5).clamp(0.0, 239.0); }
++                if input.buttons.contains(PadState::B) {
++                    self.fused_menu_open = false;
++                    if let Some(backend) = &mut self.backend {
++                        backend.set_layout(self.layout.screens());
++                    }
++                } else if input.buttons.contains(PadState::X) && self.touch_macro.is_none() {
++                    self.touch_macro = Some((160, 52, 160, 212, 0, 14));
++                } else if input.buttons.contains(PadState::A) || input.buttons.contains(PadState::START) {
++                    input.touch = Some((self.virtual_cursor.0.round() as u16, self.virtual_cursor.1.round() as u16));
++                }
++                input.buttons = PadState::empty();
++                input.circle_x = 0.0;
++                input.circle_y = 0.0;
++            } else if self.touch_macro.is_none() && input.buttons.contains(zakuro_core::services::hid::PadState::ZL) {
 +                if input.buttons.contains(zakuro_core::services::hid::PadState::Y) {
 +                    self.touch_macro = Some((72, 182, 72, 182, 0, 6));
 +                } else if input.buttons.contains(zakuro_core::services::hid::PadState::B) {
@@ -226,56 +335,168 @@ index a6fbe3a..5cd6daf 100644
          game.frame += 1;
          if let Some(recorder) = &mut game.recorder {
              recorder.record(input);
+@@ -1705,6 +1816,23 @@ impl App {
+             game.system.cheats.iter().map(|cheat| (cheat.name.clone(), cheat.enabled, cheat.notes.join("\n"), cheat.builtin)).collect::<Vec<_>>()
+         });
+         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
++        let fused_active = game.is_some() && self.layout == Screens::FusedPc;
++        let fused_menu = fused_active && self.fused_menu_open;
++        let fused_hud_visible = fused_active && self.fused_hud_visible && self.active.no_touch_controls;
++        let (fused_cursor_px, fused_menu_rect) = if fused_menu {
++            let size = window.inner_size();
++            let ppp = window.scale_factor() as f32;
++            let (_, bottom) = layout(size.width, size.height, ScreenLayout::FusedMenu, self.orientation.screen_orientation(), self.top_shape.width(), self.active.integer_scale);
++            if let Some(b) = bottom {
++                let cx = (b.x + (self.virtual_cursor.0 / 320.0) * b.width) / ppp;
++                let cy = (b.y + (self.virtual_cursor.1 / 240.0) * b.height) / ppp;
++                (Some((cx, cy)), Some((b.x / ppp, b.y / ppp, b.width / ppp, b.height / ppp)))
++            } else {
++                (None, None)
++            }
++        } else {
++            (None, None)
++        };
+         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
+         let mut actions = Vec::new();
+         let overlay = gui.frame(window, |ui| {
+@@ -1714,6 +1842,9 @@ impl App {
+                     if let Some(text) = &corner {
+                         menus::corner(ui.ctx(), text);
+                     }
++                    if fused_active {
++                        menus::fused_hud(ui.ctx(), fused_hud_visible, fused_menu, fused_cursor_px, fused_menu_rect);
++                    }
+                 }
+                 None => actions.extend(menus.library(ui, library, settings, jobs, waiting)),
+             }
+diff --git a/crates/zakuro/src/menus.rs b/crates/zakuro/src/menus.rs
+index 72cfa54..83a3c50 100644
+--- a/crates/zakuro/src/menus.rs
++++ b/crates/zakuro/src/menus.rs
+@@ -1149,6 +1149,68 @@ pub fn corner(ctx: &egui::Context, text: &str) {
+         });
+ }
+ 
++pub fn fused_hud(
++    ctx: &egui::Context,
++    show_hud: bool,
++    menu_open: bool,
++    cursor_px: Option<(f32, f32)>,
++    menu_rect: Option<(f32, f32, f32, f32)>,
++) {
++    if show_hud && !menu_open {
++        egui::Area::new(egui::Id::new("droplight fused hud"))
++            .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-12.0, 12.0))
++            .interactable(false)
++            .show(ctx, |ui| {
++                egui::Frame::new()
++                    .fill(Color32::from_rgba_unmultiplied(12, 10, 12, 148))
++                    .stroke(egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(253, 230, 138, 72)))
++                    .corner_radius(8.0)
++                    .inner_margin(egui::Margin::symmetric(10, 5))
++                    .show(ui, |ui| {
++                        ui.label(
++                            RichText::new("²/L3 Menu · 5/6 Esprits · 7 Drop · V Altération · F6 HUD")
++                                .size(11.5)
++                                .color(Color32::from_rgba_unmultiplied(253, 230, 138, 220)),
++                        );
++                    });
++            });
++    }
++    if menu_open {
++        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("fused menu cursor")));
++        if let Some((x, y, w, h)) = menu_rect {
++            let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
++            painter.rect_stroke(
++                rect.expand(2.0),
++                6.0,
++                egui::Stroke::new(2.0, Color32::from_rgba_unmultiplied(253, 230, 138, 210)),
++                egui::StrokeKind::Outside,
++            );
++        }
++        if let Some((cx, cy)) = cursor_px {
++            let pos = egui::pos2(cx, cy);
++            painter.circle_filled(pos, 7.0, Color32::from_rgba_unmultiplied(253, 230, 138, 225));
++            painter.circle_stroke(pos, 11.0, egui::Stroke::new(2.0, Color32::from_rgba_unmultiplied(94, 234, 212, 230)));
++        }
++        egui::Area::new(egui::Id::new("droplight fused menu bar"))
++            .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -14.0))
++            .interactable(false)
++            .show(ctx, |ui| {
++                egui::Frame::new()
++                    .fill(Color32::from_rgba_unmultiplied(12, 10, 12, 195))
++                    .stroke(egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(253, 230, 138, 110)))
++                    .corner_radius(8.0)
++                    .inner_margin(egui::Margin::symmetric(12, 6))
++                    .show(ui, |ui| {
++                        ui.label(
++                            RichText::new("MENU TACTILE · Stick/Flèches : Curseur · A/Entrée : Cliquer · V/X : Glisser · B/²/L3 : Fermer")
++                                .size(12.0)
++                                .color(Color32::from_rgba_unmultiplied(250, 250, 249, 235)),
++                        );
++                    });
++            });
++    }
++}
++
+ /// the games that aren't recompiling or waiting to, each once, the same game being in the folder twice as a .3ds and a .cci say
+ fn idle(games: impl Iterator<Item = Wanted>, jobs: &[Job], waiting: &[Wanted]) -> Vec<Wanted> {
+     let busy = |id: u64| waiting.iter().any(|wanted| wanted.program_id == id) || jobs.iter().any(|job| job.program_id == id && !job.stage().finished());
 diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
-index 897d43d..457d005 100644
+index 897d43d..9deb2aa 100644
 --- a/crates/zakuro/src/settings.rs
 +++ b/crates/zakuro/src/settings.rs
-@@ -26,6 +26,7 @@ pub enum Screens {
+@@ -26,6 +26,8 @@ pub enum Screens {
      TopOnly,
      BottomOnly,
      LargeTop,
 +    SingleHud,
++    FusedPc,
      /// the top screen in the window and the bottom one on a second display the compositor leases, a dual-screen
      /// handheld's lower panel in gamescope, top over bottom in the window while there's none
      SecondDisplay,
-@@ -34,9 +35,9 @@ pub enum Screens {
+@@ -34,9 +36,9 @@ pub enum Screens {
  impl Screens {
      // the second display is only built in on ARM Linux, see zakuro-gpu's build.rs
      #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 -    pub const ALL: [Screens; 6] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::TopOnly, Screens::BottomOnly, Screens::SecondDisplay];
-+    pub const ALL: [Screens; 7] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::SingleHud, Screens::TopOnly, Screens::BottomOnly, Screens::SecondDisplay];
++    pub const ALL: [Screens; 8] = [Screens::FusedPc, Screens::SingleHud, Screens::TopOnly, Screens::LargeTop, Screens::Stacked, Screens::SideBySide, Screens::BottomOnly, Screens::SecondDisplay];
      #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
 -    pub const ALL: [Screens; 5] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::TopOnly, Screens::BottomOnly];
-+    pub const ALL: [Screens; 6] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::SingleHud, Screens::TopOnly, Screens::BottomOnly];
++    pub const ALL: [Screens; 7] = [Screens::FusedPc, Screens::SingleHud, Screens::TopOnly, Screens::LargeTop, Screens::Stacked, Screens::SideBySide, Screens::BottomOnly];
  
      pub fn name(self) -> &'static str {
          match self {
-@@ -45,6 +46,7 @@ impl Screens {
+@@ -45,6 +47,8 @@ impl Screens {
              Screens::TopOnly => "Top screen only",
              Screens::BottomOnly => "Bottom screen only",
              Screens::LargeTop => "Big top screen, small bottom one",
 +            Screens::SingleHud => "Single screen + Mini-HUD",
++            Screens::FusedPc => "Fused 1-screen (PC HUD + Menu)",
              Screens::SecondDisplay => "Bottom screen on the second display",
          }
      }
-@@ -56,6 +58,7 @@ impl Screens {
+@@ -56,6 +60,8 @@ impl Screens {
              Screens::TopOnly => ScreenLayout::TopOnly,
              Screens::BottomOnly => ScreenLayout::BottomOnly,
              Screens::LargeTop => ScreenLayout::LargeTop,
 +            Screens::SingleHud => ScreenLayout::SingleHud,
++            Screens::FusedPc => ScreenLayout::FusedPc,
              // the window's arrangement while the second display isn't there, the presenter shows the top screen alone
              // while it is
              Screens::SecondDisplay => ScreenLayout::Stacked,
-@@ -76,7 +79,7 @@ impl Screens {
+@@ -76,8 +82,8 @@ impl Screens {
      /// w/ one screen showing, the other one alone, otherwise the same
      pub fn other_screen(self) -> Screens {
          match self {
 -            Screens::TopOnly => Screens::BottomOnly,
-+            Screens::TopOnly | Screens::SingleHud => Screens::BottomOnly,
-             Screens::BottomOnly => Screens::TopOnly,
+-            Screens::BottomOnly => Screens::TopOnly,
++            Screens::TopOnly | Screens::SingleHud | Screens::FusedPc => Screens::BottomOnly,
++            Screens::BottomOnly => Screens::FusedPc,
              both => both,
          }
-@@ -123,16 +126,18 @@ pub enum Filter {
+     }
+@@ -123,16 +129,18 @@ pub enum Filter {
      Smooth,
      Sharp,
      Pixels,
@@ -295,7 +516,7 @@ index 897d43d..457d005 100644
          }
      }
  
-@@ -141,6 +146,7 @@ impl Filter {
+@@ -141,6 +149,7 @@ impl Filter {
              Filter::Smooth => zakuro_gpu::ScreenFilter::Smooth,
              Filter::Sharp => zakuro_gpu::ScreenFilter::Sharp,
              Filter::Pixels => zakuro_gpu::ScreenFilter::Pixels,
@@ -303,7 +524,7 @@ index 897d43d..457d005 100644
          }
      }
  }
-@@ -617,6 +623,7 @@ pub struct Settings {
+@@ -617,6 +626,7 @@ pub struct Settings {
      pub volume: f32,
      pub mute: bool,
      pub show_fps: bool,
@@ -311,7 +532,7 @@ index 897d43d..457d005 100644
      /// a picture behind the library
      pub background: Option<PathBuf>,
      /// how much of it shows, 0 to 1
-@@ -668,6 +675,7 @@ impl Default for Settings {
+@@ -668,6 +678,7 @@ impl Default for Settings {
              volume: 1.0,
              mute: false,
              show_fps: false,
