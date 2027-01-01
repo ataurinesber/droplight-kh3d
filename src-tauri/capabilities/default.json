@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "DropLight application capability",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

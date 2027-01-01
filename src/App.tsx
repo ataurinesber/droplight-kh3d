@@ -1,0 +1,878 @@
+import { useCallback, useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { COMMUNITY_MODS, t } from './i18n';
+import type { BackupEntry, Config28, Lang, ModEntry, Settings, Status, Tab } from './types';
+
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return '0 o';
+  const units = ['o', 'Ko', 'Mo', 'Go', 'To'];
+  let val = bytes;
+  let i = 0;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
+    i += 1;
+  }
+  return `${val.toFixed(i >= 3 ? 2 : i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+function Logo() {
+  return (
+    <svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+      <rect x="1" y="1" width="34" height="34" rx="10" fill="#141110" stroke="#fde68a" strokeOpacity="0.5" />
+      <path d="M22.5 9.5A9 9 0 1 0 26.5 22a7 7 0 1 1-4-12.5Z" fill="#fde68a" />
+      <circle cx="22.5" cy="13.5" r="2.2" fill="#5eead4" />
+    </svg>
+  );
+}
+
+function NavIcon({ id }: { id: Tab }) {
+  const props = {
+    width: 16,
+    height: 16,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.9,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+  };
+  switch (id) {
+    case 'play':
+      return (
+        <svg {...props}>
+          <polygon points="6 4 20 12 6 20 6 4" />
+        </svg>
+      );
+    case 'clean':
+      return (
+        <svg {...props}>
+          <path d="M3 6h18" />
+          <path d="M8 6V4h8v2" />
+          <path d="M19 6l-1 14H6L5 6" />
+        </svg>
+      );
+    case 'settings':
+      return (
+        <svg {...props}>
+          <line x1="4" y1="7" x2="20" y2="7" />
+          <circle cx="9" cy="7" r="2.5" fill="var(--canvas)" />
+          <line x1="4" y1="17" x2="20" y2="17" />
+          <circle cx="15" cy="17" r="2.5" fill="var(--canvas)" />
+        </svg>
+      );
+    case 'mods':
+      return (
+        <svg {...props}>
+          <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3Z" />
+        </svg>
+      );
+    case 'backups':
+      return (
+        <svg {...props}>
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+          <path d="M3 3v5h5" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+      );
+    case 'steam':
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M3.6 9h16.8" />
+          <path d="M12 3a13 13 0 0 1 0 18" />
+        </svg>
+      );
+  }
+}
+
+const RES_PRESETS: [number, number][] = [
+  [1280, 720],
+  [1280, 800],
+  [1600, 900],
+  [1920, 1080],
+  [2560, 1440],
+];
+
+const DEFAULT_SETTINGS: Settings = {
+  language: 'fr',
+  fps60: false,
+  dinput8: false,
+  mangohud: false,
+  gamemode: false,
+  custom_game_dir: null,
+};
+
+export function App() {
+  const [tab, setTab] = useState<Tab>('play');
+  const [status, setStatus] = useState<Status | null>(null);
+  const [artwork, setArtwork] = useState<string | null>(null);
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [config, setConfig] = useState<Config28 | null>(null);
+  const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
+  const [confirmClean, setConfirmClean] = useState(false);
+  const [backups, setBackups] = useState<BackupEntry[]>([]);
+  const [mods, setMods] = useState<ModEntry[]>([]);
+  const [launchOpt, setLaunchOpt] = useState('');
+  const [manualDir, setManualDir] = useState('');
+  const [importPath, setImportPath] = useState('');
+  const [toast, setToast] = useState<{ msg: string; kind: 'ok' | 'err' } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const lang: Lang = settings.language === 'en' ? 'en' : 'fr';
+  const tr = t(lang);
+  const gameDir = status?.steam.game_dir ?? null;
+  const removableTargets = (status?.targets ?? []).filter((x) => x.bytes > 0);
+  const reclaimable = removableTargets.reduce((a, b) => a + b.bytes, 0);
+
+  const notify = (msg: string, kind: 'ok' | 'err' = 'ok') => setToast({ msg, kind });
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const s = await invoke<Settings>('get_settings');
+      setSettings(s);
+      const [st, art, opt] = await Promise.all([
+        invoke<Status>('get_status', { path: s.custom_game_dir ?? null }),
+        invoke<string | null>('get_artwork', { path: s.custom_game_dir ?? null }),
+        invoke<string>('steam_option', { path: s.custom_game_dir ?? null }),
+      ]);
+      setStatus(st);
+      setArtwork(art);
+      setLaunchOpt(opt);
+      setSelectedTargets(st.targets.filter((x) => x.bytes > 0).map((x) => x.id));
+      if (st.steam.config) {
+        const cfg = await invoke<Config28>('read_config', { path: st.steam.config });
+        setConfig(cfg);
+      } else {
+        setConfig(null);
+      }
+      if (st.steam.game_dir) {
+        const [bks, ms] = await Promise.all([
+          invoke<BackupEntry[]>('backups', { path: st.steam.game_dir }),
+          invoke<ModEntry[]>('list_mods', { path: st.steam.game_dir }),
+        ]);
+        setBackups(bks);
+        setMods(ms);
+      }
+    } catch (e) {
+      notify(String(e), 'err');
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  const updateSettings = async (patch: Partial<Settings>) => {
+    const next = { ...settings, ...patch };
+    setSettings(next);
+    await invoke('set_settings', { settings: next });
+  };
+
+  const activeProtonOptions = (s: Settings = settings) => {
+    const opts: string[] = [];
+    if (s.fps60) opts.push('fps60');
+    if (s.dinput8) opts.push('dinput8');
+    if (s.mangohud) opts.push('mangohud');
+    if (s.gamemode) opts.push('gamemode');
+    return opts;
+  };
+
+  const handleLaunch = async (direct = false) => {
+    setBusy(true);
+    try {
+      await invoke('run_game', { path: gameDir, direct });
+      notify(tr.launchBtn);
+    } catch (e) {
+      notify(String(e), 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBypass = async (nextSettings?: Settings) => {
+    if (!gameDir) return;
+    setBusy(true);
+    try {
+      await invoke('install_bypass', {
+        path: gameDir,
+        options: activeProtonOptions(nextSettings ?? settings),
+      });
+      notify(tr.statActive);
+      await refreshAll();
+    } catch (e) {
+      notify(String(e), 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSkipIntro = async () => {
+    if (!gameDir) return;
+    setBusy(true);
+    try {
+      await invoke('skip_intro', { path: gameDir, enabled: !status?.steam.intro_skipped });
+      await refreshAll();
+    } catch (e) {
+      notify(String(e), 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClean = async () => {
+    if (!gameDir || selectedTargets.length === 0) return;
+    setConfirmClean(false);
+    setBusy(true);
+    try {
+      const freed = await invoke<number>('clean_game', { path: gameDir, targets: selectedTargets });
+      notify(`${tr.freedToast} ${formatBytes(freed)}`);
+      await refreshAll();
+    } catch (e) {
+      notify(String(e), 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveConfig = async () => {
+    if (!status?.steam.config || !config) return;
+    setBusy(true);
+    try {
+      await invoke<string>('save_config', { path: status.steam.config, cfg: config });
+      notify(tr.cfgSaved);
+      await refreshAll();
+    } catch (e) {
+      notify(String(e), 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleChooseDir = async () => {
+    try {
+      const dir = await invoke<string>('choose_game', { path: manualDir });
+      notify(dir);
+      setManualDir('');
+      await refreshAll();
+    } catch (e) {
+      notify(String(e), 'err');
+    }
+  };
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(launchOpt);
+    notify(tr.copied);
+  };
+
+  const handleShortcut = async () => {
+    try {
+      const out = await invoke<string>('shortcut', { path: gameDir });
+      notify(`${tr.shortcutCreated} ${out}`);
+    } catch (e) {
+      notify(String(e), 'err');
+    }
+  };
+
+  const handleToggleProton = async (key: 'fps60' | 'dinput8' | 'mangohud' | 'gamemode') => {
+    const next = { ...settings, [key]: !settings[key] };
+    await updateSettings({ [key]: next[key] });
+    if (gameDir && status?.steam.bypass_file) {
+      await handleBypass(next);
+    }
+  };
+
+  const selectedBytes = removableTargets
+    .filter((x) => selectedTargets.includes(x.id))
+    .reduce((a, b) => a + b.bytes, 0);
+
+  const bgStyle = artwork ? { backgroundImage: `url(${artwork})` } : undefined;
+
+  return (
+    <div className="app">
+      <div className="backdrop" style={bgStyle} />
+      <div className="backdrop-scrim" />
+
+      <aside className="sidebar">
+        <div className="brand">
+          <Logo />
+          <div>
+            <div className="brand-title">DropLight</div>
+            <div className="brand-sub">{tr.subtitle}</div>
+          </div>
+        </div>
+        <nav className="nav">
+          {(['play', 'clean', 'settings', 'mods', 'backups', 'steam'] as Tab[]).map((id) => (
+            <button
+              key={id}
+              className={`nav-btn ${tab === id ? 'active' : ''}`}
+              onClick={() => setTab(id)}
+            >
+              <NavIcon id={id} />
+              <span>{tr.tabs[id]}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <span className="row-sub">v0.1.0</span>
+          <div className="lang-switch">
+            <button className={lang === 'fr' ? 'active' : ''} onClick={() => void updateSettings({ language: 'fr' })}>
+              FR
+            </button>
+            <button className={lang === 'en' ? 'active' : ''} onClick={() => void updateSettings({ language: 'en' })}>
+              EN
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <span>
+            DropLight / <strong style={{ color: 'var(--accent)' }}>{tr.tabs[tab]}</strong>
+          </span>
+          <span className="pill ok">
+            <i className={`dot ${gameDir ? '' : 'off'}`} />
+            {status?.steam.kind === 'flatpak'
+              ? 'Steam Flatpak'
+              : status?.steam.kind === 'windows'
+                ? 'Steam Windows'
+                : status?.steam.kind === 'native'
+                  ? 'Steam Linux'
+                  : 'Steam'}
+          </span>
+        </header>
+
+        {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
+
+        {tab === 'play' && (
+          <>
+            <section className="hero" style={bgStyle}>
+              <div className="hero-eyebrow">{tr.heroEyebrow}</div>
+              <h1>{tr.heroTitle}</h1>
+              <p>{tr.heroDesc}</p>
+              <div className="hero-actions">
+                <button className="btn btn-primary" disabled={!gameDir || busy} onClick={() => void handleLaunch(false)}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <polygon points="6 4 20 12 6 20 6 4" />
+                  </svg>
+                  {tr.launchBtn}
+                </button>
+                {status?.platform === 'windows' && (
+                  <button className="btn" disabled={!gameDir || busy} onClick={() => void handleLaunch(true)}>
+                    {tr.launchDirectBtn}
+                  </button>
+                )}
+                <button className="btn btn-ghost" onClick={() => void refreshAll()}>
+                  {tr.refresh}
+                </button>
+              </div>
+            </section>
+
+            <section className="grid-4">
+              <div className="card stat-card">
+                <div className="stat-label">{tr.statGame}</div>
+                <div className="stat-val">
+                  <span className={`pill ${gameDir ? 'ok' : 'bad'}`}>
+                    <i className={`dot ${gameDir ? '' : 'off'}`} />
+                    {gameDir ? tr.statFound : tr.statMissing}
+                  </span>
+                </div>
+              </div>
+              <div className="card stat-card">
+                <div className="stat-label">{tr.statClean}</div>
+                <div className="stat-val">
+                  {reclaimable > 0 ? formatBytes(reclaimable) : <span className="pill ok">{tr.statCleaned}</span>}
+                </div>
+              </div>
+              <div className="card stat-card">
+                <div className="stat-label">{tr.statBypass}</div>
+                <div className="stat-val">
+                  <span className={`pill ${status?.steam.bypass_file ? 'ok' : 'warn'}`}>
+                    {status?.steam.bypass_file ? tr.statActive : tr.statOff}
+                  </span>
+                </div>
+              </div>
+              <div className="card stat-card">
+                <div className="stat-label">{tr.statConfig}</div>
+                <div className="stat-val">
+                  <span className={`pill ${config ? 'ok' : 'warn'}`}>
+                    {config ? `${config.width}×${config.height}` : tr.statMissing}
+                  </span>
+                </div>
+              </div>
+            </section>
+
+            <section className="card">
+              <h2 className="card-title">{tr.quickTitle}</h2>
+              <div className="row">
+                <div>
+                  <div>{tr.skipIntroLabel}</div>
+                  <div className="row-sub">{tr.skipIntroDesc}</div>
+                </div>
+                <button
+                  className={`toggle ${status?.steam.intro_skipped ? 'on' : ''}`}
+                  disabled={!gameDir || busy}
+                  onClick={() => void handleSkipIntro()}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+              <div className="row">
+                <div>
+                  <div>{tr.irisPresetLabel}</div>
+                  <div className="row-sub">{tr.irisPresetDesc}</div>
+                </div>
+                <button
+                  className={`toggle ${settings.fps60 ? 'on' : ''}`}
+                  onClick={() => void handleToggleProton('fps60')}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+              <div className="row">
+                <div>
+                  <div>{tr.bypassLabel}</div>
+                  <div className="row-sub">{tr.bypassDesc}</div>
+                </div>
+                <button className="btn" disabled={!gameDir || busy} onClick={() => void handleBypass()}>
+                  {tr.applyBtn}
+                </button>
+              </div>
+            </section>
+          </>
+        )}
+
+        {tab === 'clean' && (
+          <>
+            <div>
+              <h1 className="page-title">{tr.cleanTitle}</h1>
+              <p className="page-desc">{tr.cleanDesc}</p>
+            </div>
+            <div className="grid-2">
+              <div className="card stat-card">
+                <div className="stat-label">{tr.cleanDiskFree}</div>
+                <div className="stat-val">{formatBytes(status?.free_bytes ?? 0)}</div>
+              </div>
+              <div className="card stat-card">
+                <div className="stat-label">{tr.cleanDiskAfter}</div>
+                <div className="stat-val">{formatBytes((status?.free_bytes ?? 0) + selectedBytes)}</div>
+                <div className="bar-track">
+                  <div
+                    className="bar-fill"
+                    style={{
+                      width: `${Math.min(100, reclaimable > 0 ? (selectedBytes / reclaimable) * 100 : 100)}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="card">
+              {removableTargets.length === 0 ? (
+                <div className="pill ok">{tr.cleanEmpty}</div>
+              ) : (
+                <>
+                  {removableTargets.map((item) => {
+                    const checked = selectedTargets.includes(item.id);
+                    return (
+                      <label className="row" key={item.id} style={{ cursor: 'pointer' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setSelectedTargets((prev) =>
+                                checked ? prev.filter((x) => x !== item.id) : [...prev, item.id],
+                              )
+                            }
+                          />
+                          <span>{item.label}</span>
+                        </div>
+                        <span className="pill bad">{formatBytes(item.bytes)}</span>
+                      </label>
+                    );
+                  })}
+                  <div style={{ marginTop: 14 }}>
+                    <button
+                      className="btn btn-danger"
+                      disabled={selectedTargets.length === 0 || busy}
+                      onClick={() => setConfirmClean(true)}
+                    >
+                      {tr.cleanBtn} ({formatBytes(selectedBytes)})
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+            <div className="card">
+              <h2 className="card-title">{tr.cleanProtectedTitle}</h2>
+              <div className="chip-row" style={{ marginBottom: 0 }}>
+                {(status?.protected ?? []).map((p) => (
+                  <span className="pill ok" key={p}>
+                    {p}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div className="warn-box">{tr.cleanWarn}</div>
+          </>
+        )}
+
+        {tab === 'settings' && (
+          <>
+            <div>
+              <h1 className="page-title">{tr.cfgTitle}</h1>
+              <p className="page-desc">{tr.cfgDesc}</p>
+            </div>
+            {!config ? (
+              <div className="card">{tr.cfgMissing}</div>
+            ) : (
+              <div className="card">
+                <h2 className="card-title">{tr.cfgRes}</h2>
+                <div className="chip-row">
+                  {RES_PRESETS.map(([w, h]) => (
+                    <button
+                      key={`${w}x${h}`}
+                      className={`btn ${config.width === w && config.height === h ? 'btn-primary' : ''}`}
+                      onClick={() => setConfig({ ...config, width: w, height: h })}
+                    >
+                      {w}×{h}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid-2" style={{ marginBottom: 16 }}>
+                  <label>
+                    <div className="stat-label">{tr.cfgWidth}</div>
+                    <input
+                      className="input"
+                      type="number"
+                      value={config.width}
+                      onChange={(e) => setConfig({ ...config, width: Number(e.target.value) })}
+                    />
+                  </label>
+                  <label>
+                    <div className="stat-label">{tr.cfgHeight}</div>
+                    <input
+                      className="input"
+                      type="number"
+                      value={config.height}
+                      onChange={(e) => setConfig({ ...config, height: Number(e.target.value) })}
+                    />
+                  </label>
+                </div>
+                <label style={{ display: 'block', marginBottom: 18 }}>
+                  <div className="stat-label">{tr.cfgDisplayMode}</div>
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    max={5}
+                    style={{ maxWidth: 160 }}
+                    value={config.display_mode}
+                    onChange={(e) => setConfig({ ...config, display_mode: Number(e.target.value) })}
+                  />
+                </label>
+                <h2 className="card-title">{tr.cfgVolumes}</h2>
+                {config.volumes.map((val, idx) => (
+                  <div className="slider-row" key={idx}>
+                    <span>
+                      {tr.cfgChannel} {idx + 1}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={10}
+                      value={val}
+                      onChange={(e) => {
+                        const volumes = [...config.volumes] as [number, number, number, number];
+                        volumes[idx] = Number(e.target.value);
+                        setConfig({ ...config, volumes });
+                      }}
+                    />
+                    <span className="pill warn">{val}</span>
+                  </div>
+                ))}
+                <div style={{ marginTop: 18 }}>
+                  <button className="btn btn-primary" disabled={busy} onClick={() => void handleSaveConfig()}>
+                    {tr.cfgSave}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === 'mods' && (
+          <>
+            <div>
+              <h1 className="page-title">{tr.modsTitle}</h1>
+              <p className="page-desc">{tr.modsDesc}</p>
+            </div>
+            <div className="card">
+              <h2 className="card-title">{tr.protonTitle}</h2>
+              <div className="row">
+                <div>{tr.skipIntroLabel}</div>
+                <button
+                  className={`toggle ${status?.steam.intro_skipped ? 'on' : ''}`}
+                  disabled={!gameDir || busy}
+                  onClick={() => void handleSkipIntro()}
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+              {([
+                ['fps60', tr.irisPresetLabel],
+                ['dinput8', tr.dinput8Label],
+                ['mangohud', tr.mangohudLabel],
+                ['gamemode', tr.gamemodeLabel],
+              ] as const).map(([key, label]) => (
+                <div className="row" key={key}>
+                  <div>{label}</div>
+                  <button
+                    className={`toggle ${settings[key] ? 'on' : ''}`}
+                    onClick={() => void handleToggleProton(key)}
+                  >
+                    <span className="toggle-knob" />
+                  </button>
+                </div>
+              ))}
+              <div style={{ marginTop: 12 }}>
+                <button className="btn" disabled={!gameDir || busy} onClick={() => void handleBypass()}>
+                  {tr.protonSave}
+                </button>
+              </div>
+            </div>
+
+            <div className="card">
+              <h2 className="card-title">{tr.localModsTitle}</h2>
+              <div className="warn-box" style={{ marginBottom: 12 }}>
+                {tr.modNote}
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 220 }}
+                  placeholder={tr.importModPlaceholder}
+                  value={importPath}
+                  onChange={(e) => setImportPath(e.target.value)}
+                />
+                <button
+                  className="btn"
+                  disabled={!gameDir || !importPath.trim()}
+                  onClick={() =>
+                    void invoke('import_mod', { path: gameDir, source: importPath })
+                      .then(() => {
+                        setImportPath('');
+                        return refreshAll();
+                      })
+                      .catch((e) => notify(String(e), 'err'))
+                  }
+                >
+                  {tr.importModBtn}
+                </button>
+                <button
+                  className="btn"
+                  disabled={!gameDir}
+                  onClick={() =>
+                    void invoke('install_starter_mod', { path: gameDir })
+                      .then(() => refreshAll())
+                      .catch((e) => notify(String(e), 'err'))
+                  }
+                >
+                  {tr.installStarter}
+                </button>
+              </div>
+              {mods.length === 0 ? (
+                <div className="row-sub">{tr.noLocalMods}</div>
+              ) : (
+                mods.map((m) => (
+                  <div className="row" key={m.name}>
+                    <span>{m.name}</span>
+                    <button
+                      className={`btn ${m.disabled ? '' : 'btn-ghost'}`}
+                      onClick={() =>
+                        void invoke('toggle_mod', { path: gameDir, name: m.name })
+                          .then(() => refreshAll())
+                          .catch((e) => notify(String(e), 'err'))
+                      }
+                    >
+                      {m.disabled ? tr.statOff : tr.statActive}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="card">
+              <h2 className="card-title">{tr.communityTitle}</h2>
+              {COMMUNITY_MODS.map((m) => (
+                <div className="row" key={m.url}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <strong>{m.name}</strong>
+                      <span className="pill warn">{m.tag}</span>
+                    </div>
+                    <div className="row-sub">{lang === 'fr' ? m.descFr : m.descEn}</div>
+                  </div>
+                  <button
+                    className="btn"
+                    onClick={() => void invoke('open_item', { value: m.url, url: true })}
+                  >
+                    {tr.openLink}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {tab === 'backups' && (
+          <>
+            <div>
+              <h1 className="page-title">{tr.bkTitle}</h1>
+              <p className="page-desc">{tr.bkDesc}</p>
+            </div>
+            <div className="card">
+              <div style={{ marginBottom: 12 }}>
+                <button
+                  className="btn btn-primary"
+                  disabled={!gameDir || busy}
+                  onClick={() =>
+                    void invoke('create_snapshot', { path: gameDir })
+                      .then(() => refreshAll())
+                      .catch((e) => notify(String(e), 'err'))
+                  }
+                >
+                  {tr.bkCreate}
+                </button>
+              </div>
+              {backups.length === 0 ? (
+                <div className="row-sub">{tr.bkEmpty}</div>
+              ) : (
+                backups.map((b) => (
+                  <div className="row" key={b.path}>
+                    <div>
+                      <div>{b.name}</div>
+                      <div className="row-sub">{formatBytes(b.bytes)}</div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        className="btn"
+                        onClick={() =>
+                          void invoke('restore_backup', { path: gameDir, target: b.path })
+                            .then(() => refreshAll())
+                            .catch((e) => notify(String(e), 'err'))
+                        }
+                      >
+                        {tr.bkRestore}
+                      </button>
+                      <button
+                        className="btn btn-danger"
+                        onClick={() =>
+                          void invoke('delete_backup', { path: gameDir, target: b.path })
+                            .then(() => refreshAll())
+                            .catch((e) => notify(String(e), 'err'))
+                        }
+                      >
+                        {tr.bkDelete}
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </>
+        )}
+
+        {tab === 'steam' && (
+          <>
+            <div>
+              <h1 className="page-title">{tr.steamTitle}</h1>
+              <p className="page-desc">{tr.steamDesc}</p>
+            </div>
+            <div className="card">
+              <div className="row">
+                <span className="row-sub">{tr.steamKind}</span>
+                <span className="pill ok">{status?.steam.kind ?? 'unknown'}</span>
+              </div>
+              <div className="row">
+                <span className="row-sub">{tr.steamRoot}</span>
+                <span className="code-box">{status?.steam.root ?? '—'}</span>
+              </div>
+              <div className="row">
+                <span className="row-sub">{tr.steamGameDir}</span>
+                <span className="code-box">{gameDir ?? '—'}</span>
+              </div>
+              <div className="row">
+                <span className="row-sub">{tr.steamSaveDir}</span>
+                <span className="code-box">{status?.steam.save_dir ?? '—'}</span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+                <input
+                  className="input"
+                  placeholder={tr.steamManualPlaceholder}
+                  value={manualDir}
+                  onChange={(e) => setManualDir(e.target.value)}
+                />
+                <button className="btn" disabled={!manualDir.trim()} onClick={() => void handleChooseDir()}>
+                  {tr.steamApplyDir}
+                </button>
+              </div>
+            </div>
+            <div className="card">
+              <h2 className="card-title">{tr.steamLaunchOpt}</h2>
+              <div className="code-box">{launchOpt}</div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+                <button className="btn" onClick={() => void handleCopy()}>
+                  {tr.copy}
+                </button>
+                <button className="btn" disabled={!gameDir} onClick={() => void handleShortcut()}>
+                  {tr.createShortcut}
+                </button>
+                {gameDir && (
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => void invoke('open_item', { value: gameDir, url: false })}
+                  >
+                    {tr.openFolder}
+                  </button>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+      </main>
+
+      {confirmClean && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <h2 className="card-title">{tr.confirmTitle}</h2>
+            <p className="row-sub">{tr.confirmBody}</p>
+            <ul>
+              {selectedTargets.map((id) => {
+                const item = removableTargets.find((x) => x.id === id);
+                return (
+                  <li key={id}>
+                    {item?.label ?? id} ({formatBytes(item?.bytes ?? 0)})
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="warn-box" style={{ marginBottom: 14 }}>
+              {tr.cleanWarn}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="btn" onClick={() => setConfirmClean(false)}>
+                {tr.cancel}
+              </button>
+              <button className="btn btn-danger" onClick={() => void handleClean()}>
+                {tr.confirmDelete}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;

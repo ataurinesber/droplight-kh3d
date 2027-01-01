@@ -1,0 +1,266 @@
+use serde::Serialize;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+pub const APP_ID: &str = "2552440";
+pub const GAME_FOLDER: &str = "KINGDOM HEARTS HD 2.8 Final Chapter Prologue";
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SteamInfo {
+    pub root: Option<PathBuf>,
+    pub game_dir: Option<PathBuf>,
+    pub kind: String,
+    pub config: Option<PathBuf>,
+    pub save_dir: Option<PathBuf>,
+    pub appid_file: bool,
+    pub bypass_file: bool,
+    pub intro_skipped: bool,
+}
+
+fn extract_quoted_tokens(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            let mut val = String::new();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    if let Some(next) = chars.next() {
+                        val.push(next);
+                    }
+                } else if ch == '"' {
+                    break;
+                } else {
+                    val.push(ch);
+                }
+            }
+            tokens.push(val);
+        }
+    }
+    tokens
+}
+
+pub fn parse_library_paths(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .filter_map(|line| {
+            let toks = extract_quoted_tokens(line);
+            if toks.len() >= 2 && toks[0].eq_ignore_ascii_case("path") && !toks[1].is_empty() {
+                Some(PathBuf::from(&toks[1]))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn candidates() -> Vec<PathBuf> {
+    let mut p = Vec::new();
+    if let Ok(s) = env::var("STEAM_DIR") {
+        p.push(PathBuf::from(s));
+    }
+    if let Some(h) = dirs::home_dir() {
+        p.extend([
+            h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+            h.join(".local/share/Steam"),
+            h.join(".steam/steam"),
+        ]);
+    }
+    #[cfg(windows)]
+    {
+        p.extend([
+            PathBuf::from(r"C:\Program Files (x86)\Steam"),
+            PathBuf::from(r"C:\Program Files\Steam"),
+        ]);
+    }
+    p
+}
+
+pub fn libraries(root: &Path) -> Vec<PathBuf> {
+    let mut v = vec![root.to_path_buf()];
+    let f = root.join("steamapps/libraryfolders.vdf");
+    if let Ok(s) = fs::read_to_string(f) {
+        for p in parse_library_paths(&s) {
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
+    }
+    v
+}
+
+pub fn find_config(root: Option<&Path>) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let r = root?;
+        for lib in libraries(r) {
+            let steam_users = lib
+                .join("steamapps/compatdata")
+                .join(APP_ID)
+                .join("pfx/drive_c/users/steamuser/Documents/My Games")
+                .join(GAME_FOLDER)
+                .join("Steam");
+            if let Ok(entries) = fs::read_dir(steam_users) {
+                if let Some(found) = entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path().join("config28.dat"))
+                    .find(|p| p.is_file())
+                {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(windows)]
+    {
+        let _ = root;
+        let steam_users = dirs::document_dir()?
+            .join("My Games")
+            .join(GAME_FOLDER)
+            .join("Steam");
+        fs::read_dir(steam_users)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| e.path().join("config28.dat"))
+            .find(|p| p.is_file())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = root;
+        None
+    }
+}
+
+pub fn detect(custom_game_dir: Option<&Path>) -> SteamInfo {
+    let mut root = None;
+    let mut game = custom_game_dir
+        .filter(|p| p.join("KINGDOM HEARTS Dream Drop Distance.exe").is_file())
+        .map(Path::to_path_buf);
+
+    for candidate in candidates() {
+        if candidate.join("steamapps").exists() {
+            if root.is_none() {
+                root = Some(candidate.clone());
+            }
+            if game.is_none() {
+                for lib in libraries(&candidate) {
+                    let g = lib.join("steamapps/common").join(GAME_FOLDER);
+                    if g.is_dir() {
+                        root = Some(candidate.clone());
+                        game = Some(g);
+                        break;
+                    }
+                }
+            }
+            if game.is_some() {
+                break;
+            }
+        }
+    }
+
+    let kind = if root
+        .as_ref()
+        .is_some_and(|p| p.to_string_lossy().contains(".var/app"))
+    {
+        "flatpak"
+    } else if root.is_some() {
+        #[cfg(windows)]
+        {
+            "windows"
+        }
+        #[cfg(not(windows))]
+        {
+            "native"
+        }
+    } else {
+        "unknown"
+    }
+    .to_string();
+
+    let config = find_config(root.as_deref());
+    let save_dir = config.as_ref().and_then(|c| c.parent().map(Path::to_path_buf));
+    let appid_file = game
+        .as_ref()
+        .is_some_and(|g| g.join("steam_appid.txt").is_file());
+    let bypass_file = game.as_ref().is_some_and(|g| {
+        #[cfg(windows)]
+        {
+            g.join("steam_appid.txt").is_file()
+        }
+        #[cfg(not(windows))]
+        {
+            g.join("launch-ddd.sh").is_file()
+        }
+    });
+    let intro_skipped = game.as_ref().is_some_and(|g| {
+        let dir = g.join("STEAM/KH3D/KH3D_ReSource/movie/dt");
+        dir.join("OPV.mp4.disabled").is_file() || dir.join("opu.mp4.disabled").is_file()
+    });
+
+    SteamInfo {
+        root,
+        game_dir: game,
+        kind,
+        config,
+        save_dir,
+        appid_file,
+        bypass_file,
+        intro_skipped,
+    }
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn hero_artwork(info: &SteamInfo) -> Option<String> {
+    let root = info.root.as_ref()?;
+    let cache = root.join(format!("appcache/librarycache/{APP_ID}"));
+    for name in ["library_hero.jpg", "library_header.jpg"] {
+        let p = cache.join(name);
+        if p.is_file() {
+            if let Ok(bytes) = fs::read(&p) {
+                if bytes.len() <= 2 * 1024 * 1024 {
+                    return Some(format!("data:image/jpeg;base64,{}", base64_encode(&bytes)));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_escaped_library_paths() {
+        let s = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Games\\\\Steam\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"/mnt/steam library\"\n\t}\n}";
+        let p = parse_library_paths(s);
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0], PathBuf::from(r"C:\Games\Steam"));
+        assert_eq!(p[1], PathBuf::from("/mnt/steam library"));
+    }
+}
