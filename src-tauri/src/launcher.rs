@@ -29,7 +29,7 @@ pub struct Settings {
 }
 
 fn default_lang() -> String {
-    "fr".into()
+    "auto".into()
 }
 
 impl Default for Settings {

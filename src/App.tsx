@@ -114,13 +114,19 @@ const RES_PRESETS: [number, number][] = [
 ];
 
 const DEFAULT_SETTINGS: Settings = {
-  language: 'fr',
+  language: 'auto',
   fps60: false,
   dinput8: false,
   mangohud: false,
   gamemode: false,
   custom_game_dir: null,
 };
+
+function detectSystemLang(): Lang {
+  if (typeof navigator === 'undefined') return 'en';
+  const raw = (navigator.languages?.[0] ?? navigator.language ?? 'en').toLowerCase();
+  return raw.startsWith('fr') ? 'fr' : 'en';
+}
 
 export function App() {
   const [tab, setTab] = useState<Tab>('play');
@@ -130,7 +136,7 @@ export function App() {
   const [config, setConfig] = useState<Config28 | null>(null);
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
   const [confirmClean, setConfirmClean] = useState(false);
-  const [saveTab, setSaveTab] = useState<'steam' | 'recomp'>('steam');
+  const [saveTab, setSaveTab] = useState<'steam' | 'recomp'>('recomp');
   const [steamSaves, setSteamSaves] = useState<SaveOverview | null>(null);
   const [recompSaves, setRecompSaves] = useState<SaveOverview | null>(null);
   const [saveTitleId, setSaveTitleId] = useState('0004000000095500');
@@ -152,10 +158,12 @@ export function App() {
   const [toast, setToast] = useState<{ msg: string; kind: 'ok' | 'err' } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const lang: Lang = settings.language === 'en' ? 'en' : 'fr';
+  const lang: Lang =
+    settings.language === 'fr' || settings.language === 'en' ? settings.language : detectSystemLang();
   const tr = t(lang);
   const gameDir = status?.steam.game_dir ?? null;
   const installing = Boolean(status?.steam.installing);
+  const recompReady = Boolean(romInfo?.compiled_lib && recompTools?.zakuro_bin);
   const removableTargets = (status?.targets ?? []).filter((x) => x.bytes > 0);
   const reclaimable = removableTargets.reduce((a, b) => a + b.bytes, 0);
 
@@ -358,7 +366,7 @@ export function App() {
           </div>
         </div>
         <nav className="nav">
-          {(['play', 'recomp', 'clean', 'settings', 'mods', 'backups', 'steam'] as Tab[]).map((id) => (
+          {(['play', 'recomp', 'backups', 'clean', 'settings', 'mods', 'steam'] as Tab[]).map((id) => (
             <button
               key={id}
               className={`nav-btn ${tab === id ? 'active' : ''}`}
@@ -370,7 +378,7 @@ export function App() {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <span className="row-sub">v0.2.3</span>
+          <span className="row-sub">v0.2.4</span>
           <div className="lang-switch">
             <button className={lang === 'fr' ? 'active' : ''} onClick={() => void updateSettings({ language: 'fr' })}>
               FR
@@ -387,16 +395,22 @@ export function App() {
           <span>
             DropLight / <strong style={{ color: 'var(--accent)' }}>{tr.tabs[tab]}</strong>
           </span>
-          <span className="pill ok">
-            <i className={`dot ${gameDir ? '' : 'off'}`} />
-            {status?.steam.kind === 'flatpak'
-              ? 'Steam Flatpak'
-              : status?.steam.kind === 'windows'
-                ? 'Steam Windows'
-                : status?.steam.kind === 'native'
-                  ? 'Steam Linux'
-                  : 'Steam'}
-          </span>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span className={`pill ${recompReady ? 'ok' : 'warn'}`}>
+              <i className={`dot ${recompReady ? '' : 'off'}`} />
+              3DS Recomp
+            </span>
+            <span className={`pill ${gameDir && !installing ? 'ok' : 'warn'}`}>
+              <i className={`dot ${gameDir && !installing ? '' : 'off'}`} />
+              {status?.steam.kind === 'flatpak'
+                ? 'Steam Flatpak'
+                : status?.steam.kind === 'windows'
+                  ? 'Steam Windows'
+                  : status?.steam.kind === 'native'
+                    ? 'Steam Linux'
+                    : 'Steam'}
+            </span>
+          </div>
         </header>
 
         {toast && <div className={`toast ${toast.kind}`}>{toast.msg}</div>}
@@ -408,15 +422,40 @@ export function App() {
               <h1>{tr.heroTitle}</h1>
               <p>{tr.heroDesc}</p>
               <div className="hero-actions">
-                <button className="btn btn-primary" disabled={!gameDir || busy} onClick={() => void handleLaunch(false)}>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <polygon points="6 4 20 12 6 20 6 4" />
-                  </svg>
-                  {tr.launchBtn}
-                </button>
-                {status?.platform === 'windows' && (
-                  <button className="btn" disabled={!gameDir || busy} onClick={() => void handleLaunch(true)}>
-                    {tr.launchDirectBtn}
+                {recompReady && romInfo ? (
+                  <>
+                    <button
+                      className="btn btn-primary"
+                      disabled={busy}
+                      onClick={() =>
+                        void invoke('recomp_launch', { path: romInfo.path, fullscreen: false })
+                          .then(() => notify(tr.recompLaunch))
+                          .catch((e) => notify(String(e), 'err'))
+                      }
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <polygon points="6 4 20 12 6 20 6 4" />
+                      </svg>
+                      {tr.recompLaunch}
+                    </button>
+                    <button
+                      className="btn"
+                      disabled={busy}
+                      onClick={() =>
+                        void invoke('recomp_launch', { path: romInfo.path, fullscreen: true })
+                          .then(() => notify(tr.recompLaunchFs))
+                          .catch((e) => notify(String(e), 'err'))
+                      }
+                    >
+                      {tr.recompLaunchFs}
+                    </button>
+                  </>
+                ) : (
+                  <button className="btn btn-primary" onClick={() => setTab('recomp')}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <polygon points="6 4 20 12 6 20 6 4" />
+                    </svg>
+                    {tr.recompSetupBtn}
                   </button>
                 )}
                 <button className="btn btn-ghost" onClick={() => void refreshAll()}>
@@ -427,6 +466,33 @@ export function App() {
 
             <section className="grid-4">
               <div className="card stat-card">
+                <div className="stat-label">{tr.statRecomp}</div>
+                <div className="stat-val">
+                  <span className={`pill ${recompReady ? 'ok' : 'warn'}`}>
+                    <i className={`dot ${recompReady ? '' : 'off'}`} />
+                    {recompReady ? tr.recompReady : romInfo ? tr.statRomChecked : tr.soonBadge}
+                  </span>
+                </div>
+              </div>
+              <div className="card stat-card">
+                <div className="stat-label">{tr.statDisplay}</div>
+                <div className="stat-val">
+                  <span className="pill ok">
+                    {recompCfg
+                      ? `${recompCfg.resolution}x · ${recompCfg.filter.toUpperCase()}`
+                      : '3x · FXAA'}
+                  </span>
+                </div>
+              </div>
+              <div className="card stat-card">
+                <div className="stat-label">{tr.statControls}</div>
+                <div className="stat-val">
+                  <span className={`pill ${recompCfg?.no_touch_controls ? 'ok' : 'warn'}`}>
+                    {recompCfg?.no_touch_controls ? tr.statNoTouch : tr.statStandard}
+                  </span>
+                </div>
+              </div>
+              <div className="card stat-card">
                 <div className="stat-label">{tr.statGame}</div>
                 <div className="stat-val">
                   <span className={`pill ${gameDir && !installing ? 'ok' : installing ? 'warn' : 'bad'}`}>
@@ -435,42 +501,28 @@ export function App() {
                   </span>
                 </div>
               </div>
-              <div className="card stat-card">
-                <div className="stat-label">{tr.statClean}</div>
-                <div className="stat-val">
-                  {installing ? (
-                    <span className="pill warn">{tr.statInstalling}</span>
-                  ) : !gameDir ? (
-                    <span className="pill bad">{tr.statMissing}</span>
-                  ) : reclaimable > 0 ? (
-                    formatBytes(reclaimable)
-                  ) : (
-                    <span className="pill ok">{tr.statCleaned}</span>
-                  )}
-                </div>
-              </div>
-              <div className="card stat-card">
-                <div className="stat-label">{tr.statBypass}</div>
-                <div className="stat-val">
-                  <span className={`pill ${status?.steam.bypass_file ? 'ok' : 'warn'}`}>
-                    {status?.steam.bypass_file ? tr.statActive : tr.statOff}
-                  </span>
-                </div>
-              </div>
-              <div className="card stat-card">
-                <div className="stat-label">{tr.statConfig}</div>
-                <div className="stat-val">
-                  <span className={`pill ${config ? 'ok' : 'warn'}`}>
-                    {config ? `${config.width}×${config.height}` : tr.statMissing}
-                  </span>
-                </div>
-              </div>
             </section>
 
             <section className="card">
               <h2 className="card-title">{tr.sourceTitle}</h2>
               <div className="grid-2">
-                <div className="card" style={{ borderColor: gameDir && !installing ? 'rgba(253, 230, 138, 0.35)' : undefined }}>
+                <div
+                  className="card"
+                  style={{
+                    cursor: 'pointer',
+                    borderColor: recompReady ? 'rgba(94, 234, 212, 0.35)' : 'rgba(253, 230, 138, 0.35)',
+                  }}
+                  onClick={() => setTab('recomp')}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <strong>{tr.sourceRecompTitle}</strong>
+                    <span className={`pill ${recompReady ? 'ok' : 'warn'}`}>
+                      {recompReady ? tr.recompReady : tr.soonBadge}
+                    </span>
+                  </div>
+                  <div className="row-sub" style={{ marginTop: 6 }}>{tr.sourceRecompDesc}</div>
+                </div>
+                <div className="card" style={{ borderColor: gameDir && !installing ? 'rgba(253, 230, 138, 0.28)' : undefined }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <strong>{tr.sourceSteamTitle}</strong>
                     <span className={`pill ${gameDir && !installing ? 'ok' : 'warn'}`}>
@@ -478,19 +530,24 @@ export function App() {
                     </span>
                   </div>
                   <div className="row-sub" style={{ marginTop: 6 }}>{tr.sourceSteamDesc}</div>
-                </div>
-                <div
-                  className="card"
-                  style={{ cursor: 'pointer', borderColor: romInfo?.compiled_lib ? 'rgba(94, 234, 212, 0.35)' : undefined }}
-                  onClick={() => setTab('recomp')}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <strong>{tr.sourceRecompTitle}</strong>
-                    <span className={`pill ${romInfo?.compiled_lib ? 'ok' : 'warn'}`}>
-                      {romInfo?.compiled_lib ? tr.recompReady : tr.soonBadge}
-                    </span>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+                    <button className="btn" disabled={!gameDir || busy} onClick={() => void handleLaunch(false)}>
+                      {tr.launchBtn}
+                    </button>
+                    {status?.platform === 'windows' && (
+                      <button className="btn btn-ghost" disabled={!gameDir || busy} onClick={() => void handleLaunch(true)}>
+                        {tr.launchDirectBtn}
+                      </button>
+                    )}
+                    <button className="btn btn-ghost" onClick={() => setTab('clean')}>
+                      {tr.openCleanBtn}
+                      {gameDir && !installing
+                        ? reclaimable > 0
+                          ? ` (${formatBytes(reclaimable)})`
+                          : ` · ${tr.statCleaned}`
+                        : ''}
+                    </button>
                   </div>
-                  <div className="row-sub" style={{ marginTop: 6 }}>{tr.sourceRecompDesc}</div>
                 </div>
               </div>
             </section>
@@ -1138,16 +1195,16 @@ export function App() {
 
               <div className="chip-row" style={{ marginBottom: 0 }}>
                 <button
-                  className={`btn ${isSteam ? 'btn-primary' : ''}`}
-                  onClick={() => setSaveTab('steam')}
-                >
-                  {tr.bkSteamTab}
-                </button>
-                <button
                   className={`btn ${!isSteam ? 'btn-primary' : ''}`}
                   onClick={() => setSaveTab('recomp')}
                 >
                   {tr.bkRecompTab}
+                </button>
+                <button
+                  className={`btn ${isSteam ? 'btn-primary' : ''}`}
+                  onClick={() => setSaveTab('steam')}
+                >
+                  {tr.bkSteamTab}
                 </button>
               </div>
 
