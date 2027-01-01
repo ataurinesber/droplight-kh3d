@@ -155,6 +155,7 @@ export function App() {
   const lang: Lang = settings.language === 'en' ? 'en' : 'fr';
   const tr = t(lang);
   const gameDir = status?.steam.game_dir ?? null;
+  const installing = Boolean(status?.steam.installing);
   const removableTargets = (status?.targets ?? []).filter((x) => x.bytes > 0);
   const reclaimable = removableTargets.reduce((a, b) => a + b.bytes, 0);
 
@@ -369,7 +370,7 @@ export function App() {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <span className="row-sub">v0.2.1</span>
+          <span className="row-sub">v0.2.2</span>
           <div className="lang-switch">
             <button className={lang === 'fr' ? 'active' : ''} onClick={() => void updateSettings({ language: 'fr' })}>
               FR
@@ -428,16 +429,24 @@ export function App() {
               <div className="card stat-card">
                 <div className="stat-label">{tr.statGame}</div>
                 <div className="stat-val">
-                  <span className={`pill ${gameDir ? 'ok' : 'bad'}`}>
-                    <i className={`dot ${gameDir ? '' : 'off'}`} />
-                    {gameDir ? tr.statFound : tr.statMissing}
+                  <span className={`pill ${gameDir && !installing ? 'ok' : installing ? 'warn' : 'bad'}`}>
+                    <i className={`dot ${gameDir && !installing ? '' : 'off'}`} />
+                    {installing ? tr.statInstalling : gameDir ? tr.statFound : tr.statMissing}
                   </span>
                 </div>
               </div>
               <div className="card stat-card">
                 <div className="stat-label">{tr.statClean}</div>
                 <div className="stat-val">
-                  {reclaimable > 0 ? formatBytes(reclaimable) : <span className="pill ok">{tr.statCleaned}</span>}
+                  {installing ? (
+                    <span className="pill warn">{tr.statInstalling}</span>
+                  ) : !gameDir ? (
+                    <span className="pill bad">{tr.statMissing}</span>
+                  ) : reclaimable > 0 ? (
+                    formatBytes(reclaimable)
+                  ) : (
+                    <span className="pill ok">{tr.statCleaned}</span>
+                  )}
                 </div>
               </div>
               <div className="card stat-card">
@@ -461,11 +470,11 @@ export function App() {
             <section className="card">
               <h2 className="card-title">{tr.sourceTitle}</h2>
               <div className="grid-2">
-                <div className="card" style={{ borderColor: gameDir ? 'rgba(253, 230, 138, 0.35)' : undefined }}>
+                <div className="card" style={{ borderColor: gameDir && !installing ? 'rgba(253, 230, 138, 0.35)' : undefined }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <strong>{tr.sourceSteamTitle}</strong>
-                    <span className={`pill ${gameDir ? 'ok' : 'warn'}`}>
-                      {gameDir ? tr.statActive : tr.soonBadge}
+                    <span className={`pill ${gameDir && !installing ? 'ok' : 'warn'}`}>
+                      {installing ? tr.statInstalling : gameDir ? tr.statActive : tr.soonBadge}
                     </span>
                   </div>
                   <div className="row-sub" style={{ marginTop: 6 }}>{tr.sourceSteamDesc}</div>
@@ -836,14 +845,28 @@ export function App() {
                   <div
                     className="bar-fill"
                     style={{
-                      width: `${Math.min(100, reclaimable > 0 ? (selectedBytes / reclaimable) * 100 : 100)}%`,
+                      width: `${!gameDir || installing ? 0 : Math.min(100, reclaimable > 0 ? (selectedBytes / reclaimable) * 100 : 100)}%`,
                     }}
                   />
                 </div>
               </div>
             </div>
             <div className="card">
-              {removableTargets.length === 0 ? (
+              {installing ? (
+                <div className="row" style={{ gap: 12 }}>
+                  <div className="pill warn">{tr.cleanInstalling}</div>
+                  <button className="btn btn-ghost" onClick={() => void refreshAll()}>
+                    {tr.refresh}
+                  </button>
+                </div>
+              ) : !gameDir ? (
+                <div className="row" style={{ gap: 12 }}>
+                  <div className="pill bad">{tr.cleanMissing}</div>
+                  <button className="btn btn-ghost" onClick={() => void refreshAll()}>
+                    {tr.refresh}
+                  </button>
+                </div>
+              ) : removableTargets.length === 0 ? (
                 <div className="pill ok">{tr.cleanEmpty}</div>
               ) : (
                 <>

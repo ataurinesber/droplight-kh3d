@@ -62,6 +62,7 @@ export const TEXT = {
     statBypass: 'Bypass launcher',
     statConfig: 'config28.dat',
     statFound: 'Détectée',
+    statInstalling: 'Installation Steam…',
     statMissing: 'Introuvable',
     statCleaned: 'Déjà nettoyé',
     statActive: 'Actif',
@@ -118,6 +119,8 @@ export const TEXT = {
     cleanDiskFree: 'Espace libre actuel',
     cleanDiskAfter: 'Estimé après nettoyage',
     cleanBtn: 'Supprimer la sélection',
+    cleanInstalling: 'Installation Steam en cours. Attends la fin du téléchargement puis clique sur Actualiser.',
+    cleanMissing: 'Jeu Steam introuvable. Installe KH HD 2.8 sur Steam ou indique son dossier dans Steam / Proton.',
     cleanEmpty: 'Tous les fichiers superflus sont déjà supprimés.',
     cleanProtectedTitle: 'Fichiers protégés (jamais supprimés)',
     cleanWarn:
@@ -225,6 +228,7 @@ export const TEXT = {
     statBypass: 'Launcher bypass',
     statConfig: 'config28.dat',
     statFound: 'Detected',
+    statInstalling: 'Steam installing…',
     statMissing: 'Not found',
     statCleaned: 'Already clean',
     statActive: 'Active',
@@ -281,6 +285,8 @@ export const TEXT = {
     cleanDiskFree: 'Current free space',
     cleanDiskAfter: 'Estimated after cleanup',
     cleanBtn: 'Delete selected',
+    cleanInstalling: 'Steam installation in progress. Wait for it to finish, then click Refresh.',
+    cleanMissing: 'Steam game not found. Install KH HD 2.8 in Steam or set its folder in Steam / Proton.',
     cleanEmpty: 'All removable files are already gone.',
     cleanProtectedTitle: 'Protected files (never deleted)',
     cleanWarn:

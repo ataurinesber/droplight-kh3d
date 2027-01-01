@@ -4,6 +4,7 @@ export type Tab = 'play' | 'recomp' | 'clean' | 'settings' | 'mods' | 'backups' 
 export interface SteamInfo {
   root: string | null;
   game_dir: string | null;
+  installing: boolean;
   kind: string;
   config: string | null;
   save_dir: string | null;

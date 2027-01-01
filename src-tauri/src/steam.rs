@@ -11,6 +11,7 @@ pub const GAME_FOLDER: &str = "KINGDOM HEARTS HD 2.8 Final Chapter Prologue";
 pub struct SteamInfo {
     pub root: Option<PathBuf>,
     pub game_dir: Option<PathBuf>,
+    pub installing: bool,
     pub kind: String,
     pub config: Option<PathBuf>,
     pub save_dir: Option<PathBuf>,
@@ -174,8 +175,37 @@ pub fn find_save_dir(root: Option<&Path>, config: Option<&Path>) -> Option<PathB
     fallback
 }
 
+pub fn parse_state_flags(text: &str) -> Option<u32> {
+    text.lines().find_map(|line| {
+        let toks = extract_quoted_tokens(line);
+        if toks.len() >= 2 && toks[0].eq_ignore_ascii_case("StateFlags") {
+            toks[1].parse::<u32>().ok()
+        } else {
+            None
+        }
+    })
+}
+
+pub fn is_app_installing(lib: &Path) -> bool {
+    let steamapps = lib.join("steamapps");
+    if steamapps.join("downloading").join(APP_ID).is_dir() {
+        return true;
+    }
+    let manifest = steamapps.join(format!("appmanifest_{APP_ID}.acf"));
+    let Ok(text) = fs::read_to_string(manifest) else {
+        return false;
+    };
+    let Some(flags) = parse_state_flags(&text) else {
+        return false;
+    };
+    const FULLY_INSTALLED: u32 = 4;
+    const ACTIVE_UPDATE_MASK: u32 = 512 | 1024 | 1_048_576;
+    (flags & FULLY_INSTALLED) == 0 || (flags & ACTIVE_UPDATE_MASK) != 0
+}
+
 pub fn detect(custom_game_dir: Option<&Path>) -> SteamInfo {
     let mut root = None;
+    let mut installing = false;
     let mut game = custom_game_dir
         .filter(|p| p.join("KINGDOM HEARTS Dream Drop Distance.exe").is_file())
         .map(Path::to_path_buf);
@@ -185,13 +215,18 @@ pub fn detect(custom_game_dir: Option<&Path>) -> SteamInfo {
             if root.is_none() {
                 root = Some(candidate.clone());
             }
-            if game.is_none() {
-                for lib in libraries(&candidate) {
+            for lib in libraries(&candidate) {
+                if is_app_installing(&lib) {
+                    installing = true;
+                    if game.is_none() {
+                        root = Some(candidate.clone());
+                    }
+                }
+                if game.is_none() {
                     let g = lib.join("steamapps").join("common").join(GAME_FOLDER);
-                    if g.is_dir() {
+                    if g.join("KINGDOM HEARTS Dream Drop Distance.exe").is_file() {
                         root = Some(candidate.clone());
                         game = Some(g);
-                        break;
                     }
                 }
             }
@@ -236,13 +271,19 @@ pub fn detect(custom_game_dir: Option<&Path>) -> SteamInfo {
         }
     });
     let intro_skipped = game.as_ref().is_some_and(|g| {
-        let dir = g.join("STEAM/KH3D/KH3D_ReSource/movie/dt");
+        let dir = g
+            .join("STEAM")
+            .join("KH3D")
+            .join("KH3D_ReSource")
+            .join("movie")
+            .join("dt");
         dir.join("OPV.mp4.disabled").is_file() || dir.join("opu.mp4.disabled").is_file()
     });
 
     SteamInfo {
         root,
         game_dir: game,
+        installing,
         kind,
         config,
         save_dir,
@@ -303,5 +344,23 @@ mod tests {
         assert_eq!(p.len(), 2);
         assert_eq!(p[0], PathBuf::from(r"C:\Games\Steam"));
         assert_eq!(p[1], PathBuf::from("/mnt/steam library"));
+    }
+
+    #[test]
+    fn detects_steam_installing_state_flags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let steamapps = tmp.path().join("steamapps");
+        fs::create_dir_all(&steamapps).unwrap();
+        let manifest = steamapps.join(format!("appmanifest_{APP_ID}.acf"));
+
+        fs::write(&manifest, "\"AppState\"\n{\n\t\"StateFlags\"\t\t\"1026\"\n}\n").unwrap();
+        assert_eq!(parse_state_flags(&fs::read_to_string(&manifest).unwrap()), Some(1026));
+        assert!(is_app_installing(tmp.path()));
+
+        fs::write(&manifest, "\"AppState\"\n{\n\t\"StateFlags\"\t\t\"4\"\n}\n").unwrap();
+        assert!(!is_app_installing(tmp.path()));
+
+        fs::create_dir_all(steamapps.join("downloading").join(APP_ID)).unwrap();
+        assert!(is_app_installing(tmp.path()));
     }
 }
