@@ -84,6 +84,28 @@ export interface BackupEntry {
   is_dir: boolean;
 }
 
+export interface SaveFileEntry {
+  name: string;
+  bytes: number;
+}
+
+export interface SaveOverview {
+  kind: 'steam' | 'recomp';
+  title_id: string | null;
+  save_dir: string | null;
+  backup_dir: string | null;
+  default_export_dir: string;
+  files: SaveFileEntry[];
+  total_bytes: number;
+  backups: BackupEntry[];
+}
+
+export interface TransferResult {
+  path: string;
+  files: number;
+  backup_path: string | null;
+}
+
 export interface ModEntry {
   name: string;
   disabled: boolean;

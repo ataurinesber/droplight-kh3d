@@ -72,6 +72,9 @@ fn candidates() -> Vec<PathBuf> {
         p.extend([
             PathBuf::from(r"C:\Program Files (x86)\Steam"),
             PathBuf::from(r"C:\Program Files\Steam"),
+            PathBuf::from(r"D:\Steam"),
+            PathBuf::from(r"D:\SteamLibrary"),
+            PathBuf::from(r"E:\Steam"),
         ]);
     }
     p
@@ -79,7 +82,7 @@ fn candidates() -> Vec<PathBuf> {
 
 pub fn libraries(root: &Path) -> Vec<PathBuf> {
     let mut v = vec![root.to_path_buf()];
-    let f = root.join("steamapps/libraryfolders.vdf");
+    let f = root.join("steamapps").join("libraryfolders.vdf");
     if let Ok(s) = fs::read_to_string(f) {
         for p in parse_library_paths(&s) {
             if !v.contains(&p) {
@@ -90,47 +93,85 @@ pub fn libraries(root: &Path) -> Vec<PathBuf> {
     v
 }
 
-pub fn find_config(root: Option<&Path>) -> Option<PathBuf> {
+fn steam_save_roots(root: Option<&Path>) -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        let r = root?;
-        for lib in libraries(r) {
-            let steam_users = lib
-                .join("steamapps/compatdata")
-                .join(APP_ID)
-                .join("pfx/drive_c/users/steamuser/Documents/My Games")
-                .join(GAME_FOLDER)
-                .join("Steam");
-            if let Ok(entries) = fs::read_dir(steam_users) {
-                if let Some(found) = entries
-                    .filter_map(Result::ok)
-                    .map(|e| e.path().join("config28.dat"))
-                    .find(|p| p.is_file())
-                {
-                    return Some(found);
-                }
-            }
-        }
-        None
+        let Some(r) = root else { return vec![] };
+        libraries(r)
+            .into_iter()
+            .map(|lib| {
+                lib.join("steamapps")
+                    .join("compatdata")
+                    .join(APP_ID)
+                    .join("pfx")
+                    .join("drive_c")
+                    .join("users")
+                    .join("steamuser")
+                    .join("Documents")
+                    .join("My Games")
+                    .join(GAME_FOLDER)
+                    .join("Steam")
+            })
+            .collect()
     }
     #[cfg(windows)]
     {
         let _ = root;
-        let steam_users = dirs::document_dir()?
-            .join("My Games")
-            .join(GAME_FOLDER)
-            .join("Steam");
-        fs::read_dir(steam_users)
-            .ok()?
-            .filter_map(Result::ok)
-            .map(|e| e.path().join("config28.dat"))
-            .find(|p| p.is_file())
+        dirs::document_dir()
+            .map(|d| d.join("My Games").join(GAME_FOLDER).join("Steam"))
+            .into_iter()
+            .collect()
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = root;
-        None
+        vec![]
     }
+}
+
+pub fn find_config(root: Option<&Path>) -> Option<PathBuf> {
+    for steam_users in steam_save_roots(root) {
+        if let Ok(entries) = fs::read_dir(steam_users) {
+            if let Some(found) = entries
+                .filter_map(Result::ok)
+                .map(|e| e.path().join("config28.dat"))
+                .find(|p| p.is_file())
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+pub fn find_save_dir(root: Option<&Path>, config: Option<&Path>) -> Option<PathBuf> {
+    if let Some(dir) = config.and_then(|c| c.parent()) {
+        return Some(dir.to_path_buf());
+    }
+    let mut fallback = None;
+    for steam_users in steam_save_roots(root) {
+        let Ok(entries) = fs::read_dir(steam_users) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if let Ok(files) = fs::read_dir(&path) {
+                if files.filter_map(Result::ok).any(|f| {
+                    let n = f.file_name().to_string_lossy().to_string();
+                    n == "config28.dat" || n.starts_with("KH3DHD_")
+                }) {
+                    return Some(path);
+                }
+            }
+            if fallback.is_none() {
+                fallback = Some(path);
+            }
+        }
+    }
+    fallback
 }
 
 pub fn detect(custom_game_dir: Option<&Path>) -> SteamInfo {
@@ -146,7 +187,7 @@ pub fn detect(custom_game_dir: Option<&Path>) -> SteamInfo {
             }
             if game.is_none() {
                 for lib in libraries(&candidate) {
-                    let g = lib.join("steamapps/common").join(GAME_FOLDER);
+                    let g = lib.join("steamapps").join("common").join(GAME_FOLDER);
                     if g.is_dir() {
                         root = Some(candidate.clone());
                         game = Some(g);
@@ -180,7 +221,7 @@ pub fn detect(custom_game_dir: Option<&Path>) -> SteamInfo {
     .to_string();
 
     let config = find_config(root.as_deref());
-    let save_dir = config.as_ref().and_then(|c| c.parent().map(Path::to_path_buf));
+    let save_dir = find_save_dir(root.as_deref(), config.as_deref());
     let appid_file = game
         .as_ref()
         .is_some_and(|g| g.join("steam_appid.txt").is_file());

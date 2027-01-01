@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { COMMUNITY_MODS, t } from './i18n';
 import type {
-  BackupEntry,
   Config28,
   Lang,
   ModEntry,
   RecompTools,
   RomInfo,
+  SaveOverview,
   Settings,
   Status,
   Tab,
+  TransferResult,
   ZakuroConfig,
 } from './types';
 
@@ -129,12 +130,21 @@ export function App() {
   const [config, setConfig] = useState<Config28 | null>(null);
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
   const [confirmClean, setConfirmClean] = useState(false);
-  const [backups, setBackups] = useState<BackupEntry[]>([]);
+  const [saveTab, setSaveTab] = useState<'steam' | 'recomp'>('steam');
+  const [steamSaves, setSteamSaves] = useState<SaveOverview | null>(null);
+  const [recompSaves, setRecompSaves] = useState<SaveOverview | null>(null);
+  const [saveTitleId, setSaveTitleId] = useState('0004000000095500');
+  const saveTitleIdRef = useRef('0004000000095500');
+  const tidEditedRef = useRef(false);
+  const [exportDir, setExportDir] = useState('');
+  const [importSaveDir, setImportSaveDir] = useState('');
   const [mods, setMods] = useState<ModEntry[]>([]);
   const [launchOpt, setLaunchOpt] = useState('');
   const [manualDir, setManualDir] = useState('');
   const [importPath, setImportPath] = useState('');
   const [romPath, setRomPath] = useState('');
+  const [recompBinInput, setRecompBinInput] = useState('');
+  const [zakuroBinInput, setZakuroBinInput] = useState('');
   const [romInfo, setRomInfo] = useState<RomInfo | null>(null);
   const [recompTools, setRecompTools] = useState<RecompTools | null>(null);
   const [recompCfg, setRecompCfg] = useState<ZakuroConfig | null>(null);
@@ -154,24 +164,40 @@ export function App() {
     try {
       const s = await invoke<Settings>('get_settings');
       setSettings(s);
-      const [st, art, opt, rTools, rCfg] = await Promise.all([
+      setRecompBinInput(s.recomp_bin ?? '');
+      setZakuroBinInput(s.zakuro_bin ?? '');
+      const [st, art, opt, rTools, rCfg, stSaves] = await Promise.all([
         invoke<Status>('get_status', { path: s.custom_game_dir ?? null }),
         invoke<string | null>('get_artwork', { path: s.custom_game_dir ?? null }),
         invoke<string>('steam_option', { path: s.custom_game_dir ?? null }),
         invoke<RecompTools>('recomp_tools'),
         invoke<ZakuroConfig>('recomp_get_config'),
+        invoke<SaveOverview>('steam_save_overview', { path: s.custom_game_dir ?? null }),
       ]);
       setStatus(st);
       setArtwork(art);
       setLaunchOpt(opt);
       setRecompTools(rTools);
       setRecompCfg(rCfg);
+      setSteamSaves(stSaves);
+      let activeTid = saveTitleIdRef.current;
       if (s.rom_path) {
         setRomPath(s.rom_path);
-        invoke<RomInfo>('recomp_inspect', { path: s.rom_path })
-          .then(setRomInfo)
-          .catch(() => setRomInfo(null));
+        try {
+          const info = await invoke<RomInfo>('recomp_inspect', { path: s.rom_path });
+          setRomInfo(info);
+          if (!tidEditedRef.current && /^[0-9a-fA-F]{16}$/.test(info.title_id)) {
+            activeTid = info.title_id.toLowerCase();
+            saveTitleIdRef.current = activeTid;
+            setSaveTitleId(activeTid);
+          }
+        } catch {
+          setRomInfo(null);
+        }
       }
+      invoke<SaveOverview>('recomp_save_overview', { titleId: activeTid })
+        .then(setRecompSaves)
+        .catch(() => setRecompSaves(null));
       setSelectedTargets(st.targets.filter((x) => x.bytes > 0).map((x) => x.id));
       if (st.steam.config) {
         const cfg = await invoke<Config28>('read_config', { path: st.steam.config });
@@ -180,11 +206,7 @@ export function App() {
         setConfig(null);
       }
       if (st.steam.game_dir) {
-        const [bks, ms] = await Promise.all([
-          invoke<BackupEntry[]>('backups', { path: st.steam.game_dir }),
-          invoke<ModEntry[]>('list_mods', { path: st.steam.game_dir }),
-        ]);
-        setBackups(bks);
+        const ms = await invoke<ModEntry[]>('list_mods', { path: st.steam.game_dir });
         setMods(ms);
       }
     } catch (e) {
@@ -347,7 +369,7 @@ export function App() {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <span className="row-sub">v0.1.0</span>
+          <span className="row-sub">v0.2.0</span>
           <div className="lang-switch">
             <button className={lang === 'fr' ? 'active' : ''} onClick={() => void updateSettings({ language: 'fr' })}>
               FR
@@ -750,6 +772,47 @@ export function App() {
                 </div>
               ))}
             </div>
+
+            <div className="card">
+              <h2 className="card-title">{tr.recompPathsTitle}</h2>
+              <div className="grid-2" style={{ marginBottom: 10 }}>
+                <input
+                  className="input"
+                  placeholder={tr.recompBinPlaceholder}
+                  value={recompBinInput}
+                  onChange={(e) => setRecompBinInput(e.target.value)}
+                />
+                <input
+                  className="input"
+                  placeholder={tr.zakuroBinPlaceholder}
+                  value={zakuroBinInput}
+                  onChange={(e) => setZakuroBinInput(e.target.value)}
+                />
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <button
+                  className="btn"
+                  disabled={busy}
+                  onClick={() =>
+                    void updateSettings({
+                      recomp_bin: recompBinInput.trim() || null,
+                      zakuro_bin: zakuroBinInput.trim() || null,
+                    })
+                      .then(() => refreshAll())
+                      .then(() => notify(tr.recompSavedCfg))
+                      .catch((e) => notify(String(e), 'err'))
+                  }
+                >
+                  {tr.recompSavePaths}
+                </button>
+                <span className={`pill ${recompTools?.recomp_bin ? 'ok' : 'warn'}`}>
+                  3dsrecomp: {recompTools?.recomp_bin ? tr.statFound : tr.statMissing}
+                </span>
+                <span className={`pill ${recompTools?.zakuro_bin ? 'ok' : 'warn'}`}>
+                  zakuro: {recompTools?.zakuro_bin ? tr.statFound : tr.statMissing}
+                </span>
+              </div>
+            </div>
           </>
         )}
 
@@ -1036,63 +1099,246 @@ export function App() {
           </>
         )}
 
-        {tab === 'backups' && (
-          <>
-            <div>
-              <h1 className="page-title">{tr.bkTitle}</h1>
-              <p className="page-desc">{tr.bkDesc}</p>
-            </div>
-            <div className="card">
-              <div style={{ marginBottom: 12 }}>
+        {tab === 'backups' && (() => {
+          const isSteam = saveTab === 'steam';
+          const ov = isSteam ? steamSaves : recompSaves;
+          const canAct = isSteam ? Boolean(ov?.save_dir) : Boolean(ov?.save_dir);
+          const hasFiles = (ov?.files.length ?? 0) > 0;
+          return (
+            <>
+              <div>
+                <h1 className="page-title">{tr.bkTitle}</h1>
+                <p className="page-desc">{tr.bkDesc}</p>
+              </div>
+
+              <div className="chip-row" style={{ marginBottom: 0 }}>
                 <button
-                  className="btn btn-primary"
-                  disabled={!gameDir || busy}
-                  onClick={() =>
-                    void invoke('create_snapshot', { path: gameDir })
-                      .then(() => refreshAll())
-                      .catch((e) => notify(String(e), 'err'))
-                  }
+                  className={`btn ${isSteam ? 'btn-primary' : ''}`}
+                  onClick={() => setSaveTab('steam')}
                 >
-                  {tr.bkCreate}
+                  {tr.bkSteamTab}
+                </button>
+                <button
+                  className={`btn ${!isSteam ? 'btn-primary' : ''}`}
+                  onClick={() => setSaveTab('recomp')}
+                >
+                  {tr.bkRecompTab}
                 </button>
               </div>
-              {backups.length === 0 ? (
-                <div className="row-sub">{tr.bkEmpty}</div>
-              ) : (
-                backups.map((b) => (
-                  <div className="row" key={b.path}>
-                    <div>
-                      <div>{b.name}</div>
-                      <div className="row-sub">{formatBytes(b.bytes)}</div>
-                    </div>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <button
-                        className="btn"
-                        onClick={() =>
-                          void invoke('restore_backup', { path: gameDir, target: b.path })
-                            .then(() => refreshAll())
-                            .catch((e) => notify(String(e), 'err'))
-                        }
-                      >
-                        {tr.bkRestore}
-                      </button>
-                      <button
-                        className="btn btn-danger"
-                        onClick={() =>
-                          void invoke('delete_backup', { path: gameDir, target: b.path })
-                            .then(() => refreshAll())
-                            .catch((e) => notify(String(e), 'err'))
-                        }
-                      >
-                        {tr.bkDelete}
-                      </button>
-                    </div>
+
+              <div className="card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
+                  <div>
+                    <div className="stat-label">{tr.bkDirLabel}</div>
+                    <div className="code-box" style={{ marginTop: 6 }}>{ov?.save_dir ?? '—'}</div>
                   </div>
-                ))
-              )}
-            </div>
-          </>
-        )}
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {ov?.save_dir && (
+                      <button
+                        className="btn btn-ghost"
+                        onClick={() => void invoke('open_item', { value: ov.save_dir, url: false })}
+                      >
+                        {tr.openFolder}
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-primary"
+                      disabled={!hasFiles || busy}
+                      onClick={() => {
+                        setBusy(true);
+                        const p = isSteam
+                          ? invoke<string>('create_snapshot', { path: gameDir ?? '' })
+                          : invoke<TransferResult>('create_recomp_snapshot', { titleId: saveTitleId });
+                        void p
+                          .then(() => refreshAll())
+                          .then(() => notify(tr.bkCreate))
+                          .catch((e) => notify(String(e), 'err'))
+                          .finally(() => setBusy(false));
+                      }}
+                    >
+                      {tr.bkCreate}
+                    </button>
+                  </div>
+                </div>
+
+                {!isSteam && (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' }}>
+                    <span className="row-sub">{tr.bkTitleIdLabel}</span>
+                    <input
+                      className="input"
+                      style={{ maxWidth: 220 }}
+                      value={saveTitleId}
+                      onChange={(e) => {
+                        tidEditedRef.current = true;
+                        saveTitleIdRef.current = e.target.value;
+                        setSaveTitleId(e.target.value);
+                      }}
+                    />
+                    <button
+                      className="btn"
+                      onClick={() =>
+                        void invoke<SaveOverview>('recomp_save_overview', { titleId: saveTitleId })
+                          .then((res) => {
+                            setRecompSaves(res);
+                            notify(`Title ID ${res.title_id}`);
+                          })
+                          .catch((e) => notify(String(e), 'err'))
+                      }
+                    >
+                      {tr.bkApplyTid}
+                    </button>
+                  </div>
+                )}
+
+                <h2 className="card-title" style={{ marginTop: 6 }}>
+                  {tr.bkFilesTitle} ({ov?.files.length ?? 0} · {formatBytes(ov?.total_bytes ?? 0)})
+                </h2>
+                {!ov || ov.files.length === 0 ? (
+                  <div className="row-sub">{tr.bkNoFiles}</div>
+                ) : (
+                  ov.files.map((f) => (
+                    <div className="row" key={f.name}>
+                      <span>{f.name}</span>
+                      <span className="pill ok">{formatBytes(f.bytes)}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="grid-2">
+                <div className="card">
+                  <h2 className="card-title">{tr.bkDumpTitle}</h2>
+                  <div className="row-sub" style={{ marginBottom: 10 }}>
+                    {ov?.default_export_dir ?? ''}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <input
+                      className="input"
+                      style={{ flex: 1, minWidth: 180 }}
+                      placeholder={tr.bkDumpPlaceholder}
+                      value={exportDir}
+                      onChange={(e) => setExportDir(e.target.value)}
+                    />
+                    <button
+                      className="btn btn-primary"
+                      disabled={!hasFiles || busy}
+                      onClick={() => {
+                        setBusy(true);
+                        const call = isSteam
+                          ? invoke<TransferResult>('export_steam_saves', {
+                              path: gameDir,
+                              destDir: exportDir.trim() || null,
+                            })
+                          : invoke<TransferResult>('export_recomp_saves', {
+                              titleId: saveTitleId,
+                              destDir: exportDir.trim() || null,
+                            });
+                        void call
+                          .then((res) => notify(`${tr.bkDumpDone} ${res.path} (${res.files})`))
+                          .catch((e) => notify(String(e), 'err'))
+                          .finally(() => setBusy(false));
+                      }}
+                    >
+                      {tr.bkDumpBtn}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="card">
+                  <h2 className="card-title">{tr.bkImportTitle}</h2>
+                  <div className="row-sub" style={{ marginBottom: 10 }}>{tr.bkImportNote}</div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <input
+                      className="input"
+                      style={{ flex: 1, minWidth: 180 }}
+                      placeholder={tr.bkImportPlaceholder}
+                      value={importSaveDir}
+                      onChange={(e) => setImportSaveDir(e.target.value)}
+                    />
+                    <button
+                      className="btn"
+                      disabled={!canAct || !importSaveDir.trim() || busy}
+                      onClick={() => {
+                        setBusy(true);
+                        const call = isSteam
+                          ? invoke<TransferResult>('import_steam_saves', {
+                              path: gameDir,
+                              srcDir: importSaveDir,
+                            })
+                          : invoke<TransferResult>('import_recomp_saves', {
+                              titleId: saveTitleId,
+                              srcDir: importSaveDir,
+                            });
+                        void call
+                          .then((res) => {
+                            setImportSaveDir('');
+                            notify(`${tr.bkImportDone} ${res.files} fichier(s)`);
+                            return refreshAll();
+                          })
+                          .catch((e) => notify(String(e), 'err'))
+                          .finally(() => setBusy(false));
+                      }}
+                    >
+                      {tr.bkImportBtn}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="card">
+                <h2 className="card-title">{tr.bkSnapshotsTitle}</h2>
+                {!ov || ov.backups.length === 0 ? (
+                  <div className="row-sub">{tr.bkEmpty}</div>
+                ) : (
+                  ov.backups.map((b) => (
+                    <div className="row" key={b.path}>
+                      <div>
+                        <div>{b.name}</div>
+                        <div className="row-sub">{formatBytes(b.bytes)}</div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button
+                          className="btn"
+                          disabled={busy}
+                          onClick={() => {
+                            setBusy(true);
+                            const call = isSteam
+                              ? invoke('restore_backup', { path: gameDir ?? '', target: b.path })
+                              : invoke('restore_recomp_backup', { titleId: saveTitleId, target: b.path });
+                            void call
+                              .then(() => refreshAll())
+                              .then(() => notify(tr.bkRestored))
+                              .catch((e) => notify(String(e), 'err'))
+                              .finally(() => setBusy(false));
+                          }}
+                        >
+                          {tr.bkRestore}
+                        </button>
+                        <button
+                          className="btn btn-danger"
+                          disabled={busy}
+                          onClick={() => {
+                            setBusy(true);
+                            const call = isSteam
+                              ? invoke('delete_backup', { path: gameDir ?? '', target: b.path })
+                              : invoke('delete_recomp_backup', { titleId: saveTitleId, target: b.path });
+                            void call
+                              .then(() => refreshAll())
+                              .then(() => notify(tr.bkDeleted))
+                              .catch((e) => notify(String(e), 'err'))
+                              .finally(() => setBusy(false));
+                          }}
+                        >
+                          {tr.bkDelete}
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          );
+        })()}
 
         {tab === 'steam' && (
           <>

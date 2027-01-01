@@ -1,6 +1,6 @@
 [package]
 name = "droplight-kh3d"
-version = "0.1.0"
+version = "0.2.0"
 description = "DropLight KH3D launcher and manager"
 authors = ["ataurinesber"]
 edition = "2021"

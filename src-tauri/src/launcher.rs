@@ -51,7 +51,8 @@ impl Default for Settings {
 pub fn settings_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("droplight-kh3d/droplight-settings.json")
+        .join("droplight-kh3d")
+        .join("droplight-settings.json")
 }
 
 pub fn load_settings() -> Settings {
@@ -110,7 +111,11 @@ pub fn launch(info: &SteamInfo, direct: bool) -> Result<(), String> {
 
 pub fn open_path(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
-    let r = Command::new("explorer").arg(path).spawn();
+    let r = {
+        let s = path.to_string_lossy().replace('/', "\\");
+        let clean = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        Command::new("explorer").arg(clean).spawn()
+    };
     #[cfg(target_os = "macos")]
     let r = Command::new("open").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -181,10 +186,11 @@ pub fn create_shortcut(info: &SteamInfo) -> Result<PathBuf, String> {
     }
     #[cfg(windows)]
     {
-        let p = g.join("droplight-launch.bat");
+        let base = dirs::desktop_dir().unwrap_or_else(|| g.clone());
+        let p = base.join("DropLight KH3D.bat");
         fs::write(
             &p,
-            format!("@echo off\nstart \"\" steam://rungameid/{APP_ID}\n"),
+            format!("@echo off\r\nstart \"\" steam://rungameid/{APP_ID}\r\n"),
         )
         .map_err(|e| e.to_string())?;
         Ok(p)

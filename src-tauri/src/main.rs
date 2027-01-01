@@ -2,19 +2,12 @@ mod config28;
 mod launcher;
 mod mods;
 mod recomp;
+mod saves;
 mod steam;
 mod stripper;
 
 use serde::Serialize;
 use std::{fs, path::PathBuf};
-
-#[derive(Serialize)]
-struct BackupEntry {
-    path: String,
-    name: String,
-    bytes: u64,
-    is_dir: bool,
-}
 
 #[derive(Serialize)]
 struct ModEntry {
@@ -147,29 +140,10 @@ fn shortcut(path: Option<String>) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn backups(path: String) -> Result<Vec<BackupEntry>, String> {
+fn backups(path: String) -> Result<Vec<saves::BackupEntry>, String> {
     let info = current_info(Some(path.clone()));
     let p = backup_root(&info, &PathBuf::from(path));
-    if !p.exists() {
-        return Ok(vec![]);
-    }
-    let mut v: Vec<BackupEntry> = fs::read_dir(p)
-        .map_err(|e| e.to_string())?
-        .filter_map(Result::ok)
-        .map(|e| {
-            let ep = e.path();
-            let is_dir = ep.is_dir();
-            let bytes = stripper::size(&ep);
-            BackupEntry {
-                name: e.file_name().to_string_lossy().to_string(),
-                path: ep.to_string_lossy().to_string(),
-                bytes,
-                is_dir,
-            }
-        })
-        .collect();
-    v.sort_by(|a, b| b.name.cmp(&a.name));
-    Ok(v)
+    saves::list_backups(&p)
 }
 
 #[tauri::command]
@@ -177,77 +151,171 @@ fn create_snapshot(path: String) -> Result<String, String> {
     let g = PathBuf::from(&path);
     let info = current_info(Some(path));
     let d = backup_root(&info, &g);
-    fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-    let snap = d.join(format!(
-        "snapshot-{}",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
-    ));
-    fs::create_dir_all(&snap).map_err(|e| e.to_string())?;
-    if let Some(ref save_dir) = info.save_dir {
-        for e in fs::read_dir(save_dir)
-            .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-        {
-            let name = e.file_name().to_string_lossy().to_string();
-            if e.path().is_file() && (name == "config28.dat" || name.starts_with("KH3DHD_")) {
-                fs::copy(e.path(), snap.join(&name)).map_err(|x| x.to_string())?;
-            }
-        }
-    }
-    Ok(snap.to_string_lossy().to_string())
+    let save_dir = info
+        .save_dir
+        .ok_or("Dossier de sauvegarde/config KH 2.8 introuvable")?;
+    saves::snapshot_dir(&save_dir, &d, "snapshot", true).map(|r| r.path)
 }
 
 #[tauri::command]
 fn restore_backup(path: String, target: String) -> Result<(), String> {
     let g = PathBuf::from(&path);
     let info = current_info(Some(path));
-    let root = backup_root(&info, &g)
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    let from = PathBuf::from(target)
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    if !from.starts_with(&root) {
-        return Err("Sauvegarde hors dossier autorisé".into());
-    }
+    let root = backup_root(&info, &g);
     let save_dir = info
         .save_dir
         .ok_or("Dossier de sauvegarde/config KH 2.8 introuvable")?;
-    if from.is_file() {
-        fs::copy(&from, save_dir.join("config28.dat")).map_err(|e| e.to_string())?;
-        return Ok(());
-    }
-    for e in fs::read_dir(&from)
-        .map_err(|e| e.to_string())?
-        .filter_map(Result::ok)
-    {
-        let n = e.file_name().to_string_lossy().to_string();
-        if e.path().is_file() && (n == "config28.dat" || n.starts_with("KH3DHD_")) {
-            fs::copy(e.path(), save_dir.join(n)).map_err(|x| x.to_string())?;
-        }
-    }
-    Ok(())
+    saves::restore_from_backup(&root, &PathBuf::from(target), &save_dir, true)
 }
 
 #[tauri::command]
 fn delete_backup(path: String, target: String) -> Result<(), String> {
     let g = PathBuf::from(&path);
     let info = current_info(Some(path));
-    let root = backup_root(&info, &g)
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    let p = PathBuf::from(target)
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    if !p.starts_with(&root) {
-        return Err("Sauvegarde hors dossier autorisé".into());
-    }
-    if p.is_dir() {
-        fs::remove_dir_all(p)
-    } else {
-        fs::remove_file(p)
-    }
-    .map_err(|e| e.to_string())
+    let root = backup_root(&info, &g);
+    saves::delete_from_backup(&root, &PathBuf::from(target))
+}
+
+#[tauri::command]
+fn steam_save_overview(path: Option<String>) -> saves::SaveOverview {
+    let info = current_info(path.clone());
+    let bdir = info
+        .game_dir
+        .as_ref()
+        .map(|g| backup_root(&info, g))
+        .or_else(|| info.save_dir.as_ref().map(|s| s.join("droplight-backups")));
+    saves::inspect_overview("steam", None, info.save_dir.as_deref(), bdir.as_deref(), true)
+}
+
+#[tauri::command]
+fn export_steam_saves(
+    path: Option<String>,
+    dest_dir: Option<String>,
+) -> Result<saves::TransferResult, String> {
+    let info = current_info(path);
+    let save_dir = info
+        .save_dir
+        .ok_or("Dossier de sauvegarde Steam KH 2.8 introuvable")?;
+    let dest = dest_dir
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from);
+    saves::export_saves(&save_dir, dest.as_deref(), "kh3d-steam-dump", true)
+}
+
+#[tauri::command]
+fn import_steam_saves(
+    path: Option<String>,
+    src_dir: String,
+) -> Result<saves::TransferResult, String> {
+    let info = current_info(path);
+    let save_dir = info
+        .save_dir
+        .clone()
+        .ok_or("Dossier de sauvegarde Steam KH 2.8 introuvable")?;
+    let bdir = info
+        .game_dir
+        .as_ref()
+        .map(|g| backup_root(&info, g))
+        .unwrap_or_else(|| save_dir.join("droplight-backups"));
+    saves::import_saves(&PathBuf::from(src_dir.trim()), &save_dir, &bdir, true)
+}
+
+#[tauri::command]
+fn recomp_save_overview(title_id: Option<String>) -> Result<saves::SaveOverview, String> {
+    let tid = saves::validate_title_id(
+        title_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(saves::DEFAULT_KH3D_TITLE_ID),
+    )?;
+    let sdir = recomp::recomp_save_dir(&tid)?;
+    let bdir = recomp::recomp_backup_dir(&tid)?;
+    Ok(saves::inspect_overview(
+        "recomp",
+        Some(tid),
+        Some(&sdir),
+        Some(&bdir),
+        false,
+    ))
+}
+
+#[tauri::command]
+fn create_recomp_snapshot(title_id: Option<String>) -> Result<saves::TransferResult, String> {
+    let tid = saves::validate_title_id(
+        title_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(saves::DEFAULT_KH3D_TITLE_ID),
+    )?;
+    let sdir = recomp::recomp_save_dir(&tid)?;
+    let bdir = recomp::recomp_backup_dir(&tid)?;
+    saves::snapshot_dir(&sdir, &bdir, "snapshot", false)
+}
+
+#[tauri::command]
+fn export_recomp_saves(
+    title_id: Option<String>,
+    dest_dir: Option<String>,
+) -> Result<saves::TransferResult, String> {
+    let tid = saves::validate_title_id(
+        title_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(saves::DEFAULT_KH3D_TITLE_ID),
+    )?;
+    let sdir = recomp::recomp_save_dir(&tid)?;
+    let dest = dest_dir
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from);
+    saves::export_saves(
+        &sdir,
+        dest.as_deref(),
+        &format!("kh3d-3ds-dump-{tid}"),
+        false,
+    )
+}
+
+#[tauri::command]
+fn import_recomp_saves(
+    title_id: Option<String>,
+    src_dir: String,
+) -> Result<saves::TransferResult, String> {
+    let tid = saves::validate_title_id(
+        title_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(saves::DEFAULT_KH3D_TITLE_ID),
+    )?;
+    let sdir = recomp::recomp_save_dir(&tid)?;
+    let bdir = recomp::recomp_backup_dir(&tid)?;
+    saves::import_saves(&PathBuf::from(src_dir.trim()), &sdir, &bdir, false)
+}
+
+#[tauri::command]
+fn restore_recomp_backup(title_id: Option<String>, target: String) -> Result<(), String> {
+    let tid = saves::validate_title_id(
+        title_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(saves::DEFAULT_KH3D_TITLE_ID),
+    )?;
+    let sdir = recomp::recomp_save_dir(&tid)?;
+    let bdir = recomp::recomp_backup_dir(&tid)?;
+    saves::restore_from_backup(&bdir, &PathBuf::from(target), &sdir, false)
+}
+
+#[tauri::command]
+fn delete_recomp_backup(title_id: Option<String>, target: String) -> Result<(), String> {
+    let tid = saves::validate_title_id(
+        title_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(saves::DEFAULT_KH3D_TITLE_ID),
+    )?;
+    let bdir = recomp::recomp_backup_dir(&tid)?;
+    saves::delete_from_backup(&bdir, &PathBuf::from(target))
 }
 
 #[tauri::command]
@@ -404,6 +472,15 @@ fn main() {
             create_snapshot,
             restore_backup,
             delete_backup,
+            steam_save_overview,
+            export_steam_saves,
+            import_steam_saves,
+            recomp_save_overview,
+            create_recomp_snapshot,
+            export_recomp_saves,
+            import_recomp_saves,
+            restore_recomp_backup,
+            delete_recomp_backup,
             import_mod,
             install_starter_mod,
             list_mods,

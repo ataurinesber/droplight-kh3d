@@ -78,7 +78,34 @@ pub fn lib_dir() -> PathBuf {
 pub fn zakuro_settings_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(env::temp_dir)
-        .join("zakuro/settings.toml")
+        .join("zakuro")
+        .join("settings.toml")
+}
+
+pub fn zakuro_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        dirs::data_dir()
+            .unwrap_or_else(env::temp_dir)
+            .join("zakuro")
+    }
+    #[cfg(not(windows))]
+    {
+        dirs::data_dir()
+            .or_else(|| dirs::home_dir().map(|h| h.join(".local").join("share")))
+            .unwrap_or_else(env::temp_dir)
+            .join("zakuro")
+    }
+}
+
+pub fn recomp_save_dir(title_id: &str) -> Result<PathBuf, String> {
+    let tid = crate::saves::validate_title_id(title_id)?;
+    Ok(zakuro_data_dir().join("user").join("savedata").join(tid))
+}
+
+pub fn recomp_backup_dir(title_id: &str) -> Result<PathBuf, String> {
+    let tid = crate::saves::validate_title_id(title_id)?;
+    Ok(zakuro_data_dir().join("droplight-backups").join(tid))
 }
 
 fn find_binary(name: &str, extra_candidates: &[PathBuf]) -> Option<PathBuf> {
@@ -92,18 +119,40 @@ fn find_binary(name: &str, extra_candidates: &[PathBuf]) -> Option<PathBuf> {
             return Some(p.clone());
         }
     }
-    if let Some(home) = dirs::home_dir() {
-        let local = home.join(".local/bin").join(&exe_name);
-        if local.is_file() {
-            return Some(local);
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join(&exe_name);
+            if beside.is_file() {
+                return Some(beside);
+            }
         }
-        let toolchain = home
-            .join("Projet/kh3d-recomp-toolchain")
-            .join(name)
-            .join("target/release")
-            .join(&exe_name);
-        if toolchain.is_file() {
-            return Some(toolchain);
+    }
+    if let Some(home) = dirs::home_dir() {
+        for cand in [
+            home.join(".local").join("bin").join(&exe_name),
+            home.join(".cargo").join("bin").join(&exe_name),
+            home.join("Projet")
+                .join("kh3d-recomp-toolchain")
+                .join(name)
+                .join("target")
+                .join("release")
+                .join(&exe_name),
+        ] {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Some(local) = dirs::data_local_dir() {
+        let dl = local.join("DropLight").join(&exe_name);
+        if dl.is_file() {
+            return Some(dl);
+        }
+    }
+    if let Some(data) = dirs::data_dir() {
+        let zk = data.join("zakuro").join(&exe_name);
+        if zk.is_file() {
+            return Some(zk);
         }
     }
     if let Ok(path_env) = env::var("PATH") {
