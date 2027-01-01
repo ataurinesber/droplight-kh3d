@@ -1,5 +1,5 @@
 export type Lang = 'fr' | 'en';
-export type Tab = 'play' | 'clean' | 'settings' | 'mods' | 'backups' | 'steam';
+export type Tab = 'play' | 'recomp' | 'clean' | 'settings' | 'mods' | 'backups' | 'steam';
 
 export interface SteamInfo {
   root: string | null;
@@ -40,6 +40,41 @@ export interface Settings {
   mangohud: boolean;
   gamemode: boolean;
   custom_game_dir: string | null;
+  rom_path?: string | null;
+  recomp_bin?: string | null;
+  zakuro_bin?: string | null;
+}
+
+export interface RomInfo {
+  path: string;
+  format: string;
+  title_id: string;
+  product_code: string;
+  maker_code: string;
+  decrypted: boolean;
+  size_bytes: number;
+  compiled_lib: string | null;
+}
+
+export interface RecompTools {
+  recomp_bin: string | null;
+  zakuro_bin: string | null;
+  lib_dir: string;
+  settings_path: string;
+}
+
+export interface ZakuroConfig {
+  language: string;
+  resolution: number;
+  scale: number;
+  layout: string;
+  top_shape: string;
+  filter: string;
+  frame_interpolation: boolean;
+  texture_packs: boolean;
+  show_fps: boolean;
+  no_touch_controls: boolean;
+  volume: number;
 }
 
 export interface BackupEntry {

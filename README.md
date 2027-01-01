@@ -14,10 +14,10 @@ Conçu pour prendre le **minimum de place sur le disque et en RAM** (Tauri v2 + 
 - **Auto-détection Steam** : Linux Flatpak, Linux natif, Windows (`libraryfolders.vdf` multi-disques) + sélection manuelle + raccourci `.desktop` / `.bat`.
 - **UI bilingue FR / EN** inspirée de la palette **Dusklight** (`#0c0a09`, `#1c1917`, `#fde68a`, `#5eead4`).
 
-## Feuille de route
+## Deux modes disponibles
 
-- **Mode Steam (disponible)** : nettoyage de `0.2 Birth by Sleep` et `χ Back Cover`, bypass direct, éditeur `config28.dat`, mods QoL et sauvegardes.
-- **Mode ROM 3DS / Recompilation (prévu)** : à l'image de Dusklight, permettre à l'utilisateur de fournir son propre dump légal `.3ds` / `.cia` pour compiler un port natif autonome avec réglages intégrés.
+- **Mode Steam (KH HD 2.8)** : nettoyage de `0.2 Birth by Sleep`, `χ Back Cover`, `Launcher28` et `Engine` (~19 Go libérés), bypass du launcher officiel, éditeur `config28.dat`, mods QoL et sauvegardes.
+- **Mode ROM 3DS · Recompilation native** : inspiré de Dusklight, accepte votre propre dump légal déchiffré (`.3ds` / `.cci` / `.cxi` / `.cia`), analyse & recompile ARM11→C via `3dsrecomp` + `zakuro` (patché avec **FXAA**, **mode 1 écran + Mini-HUD**, et **contrôles PC sans tactile** dans `recomp/patches/zakuro-droplight.patch`).
 
 ## Avertissements
 

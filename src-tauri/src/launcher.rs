@@ -20,6 +20,12 @@ pub struct Settings {
     pub gamemode: bool,
     #[serde(default)]
     pub custom_game_dir: Option<String>,
+    #[serde(default)]
+    pub rom_path: Option<String>,
+    #[serde(default)]
+    pub recomp_bin: Option<String>,
+    #[serde(default)]
+    pub zakuro_bin: Option<String>,
 }
 
 fn default_lang() -> String {
@@ -35,6 +41,9 @@ impl Default for Settings {
             mangohud: false,
             gamemode: false,
             custom_game_dir: None,
+            rom_path: None,
+            recomp_bin: None,
+            zakuro_bin: None,
         }
     }
 }

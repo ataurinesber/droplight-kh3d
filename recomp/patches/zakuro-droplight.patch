@@ -1,0 +1,321 @@
+diff --git a/crates/zakuro-gpu/shaders/present.frag b/crates/zakuro-gpu/shaders/present.frag
+index 9853395..f497bca 100644
+--- a/crates/zakuro-gpu/shaders/present.frag
++++ b/crates/zakuro-gpu/shaders/present.frag
+@@ -30,9 +30,43 @@ layout(push_constant) uniform Crop {
+ // smoothing its edges like drawing at a higher res should
+ // one drawn smaller gets filtered as asked
+ // a bit over a texel a pixel still counts as one, at 1 to 1 the derivatives land on either side of it
++vec3 fxaa(sampler2D image, vec2 at, vec4 bounds, vec2 size) {
++    vec2 px = 1.0 / size;
++    vec3 rgbM = texture(image, clamp(at, bounds.xy, bounds.zw)).rgb;
++    vec3 rgbNW = texture(image, clamp(at + vec2(-px.x, -px.y), bounds.xy, bounds.zw)).rgb;
++    vec3 rgbNE = texture(image, clamp(at + vec2( px.x, -px.y), bounds.xy, bounds.zw)).rgb;
++    vec3 rgbSW = texture(image, clamp(at + vec2(-px.x,  px.y), bounds.xy, bounds.zw)).rgb;
++    vec3 rgbSE = texture(image, clamp(at + vec2( px.x,  px.y), bounds.xy, bounds.zw)).rgb;
++    vec3 luma = vec3(0.299, 0.587, 0.114);
++    float lM = dot(rgbM, luma);
++    float lNW = dot(rgbNW, luma);
++    float lNE = dot(rgbNE, luma);
++    float lSW = dot(rgbSW, luma);
++    float lSE = dot(rgbSE, luma);
++    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
++    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
++    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
++    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
++    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
++    dir = clamp(dir * rcpDirMin, vec2(-8.0), vec2(8.0)) * px;
++    vec3 rgbA = 0.5 * (
++        texture(image, clamp(at + dir * (1.0 / 3.0 - 0.5), bounds.xy, bounds.zw)).rgb +
++        texture(image, clamp(at + dir * (2.0 / 3.0 - 0.5), bounds.xy, bounds.zw)).rgb
++    );
++    vec3 rgbB = rgbA * 0.5 + 0.25 * (
++        texture(image, clamp(at + dir * -0.5, bounds.xy, bounds.zw)).rgb +
++        texture(image, clamp(at + dir *  0.5, bounds.xy, bounds.zw)).rgb
++    );
++    float lB = dot(rgbB, luma);
++    return (lB < lMin || lB > lMax) ? rgbA : rgbB;
++}
++
+ vec3 shown(sampler2D image, vec4 area, vec4 bounds) {
+     vec2 at = area.xy + uv * area.zw;
+     vec2 size = vec2(textureSize(image, 0));
++    if (crop.mode == 3) {
++        return fxaa(image, at, bounds, size);
++    }
+     vec2 covered = fwidth(at) * size;
+     if (max(covered.x, covered.y) <= 1.001) {
+         vec2 texel = at * size;
+diff --git a/crates/zakuro-gpu/src/backend/gl.rs b/crates/zakuro-gpu/src/backend/gl.rs
+index 57b6c42..80c09c2 100644
+--- a/crates/zakuro-gpu/src/backend/gl.rs
++++ b/crates/zakuro-gpu/src/backend/gl.rs
+@@ -35,6 +35,25 @@ uniform sampler2D screen;
+ uniform int mode;
+ vec3 shown(sampler2D image) {
+     vec2 size = vec2(textureSize(image, 0));
++    if (mode == 3) {
++        vec2 px = 1.0 / size;
++        vec3 rgbM = texture(image, uv).rgb;
++        vec3 rgbNW = texture(image, clamp(uv + vec2(-px.x, -px.y), 0.0, 1.0)).rgb;
++        vec3 rgbNE = texture(image, clamp(uv + vec2( px.x, -px.y), 0.0, 1.0)).rgb;
++        vec3 rgbSW = texture(image, clamp(uv + vec2(-px.x,  px.y), 0.0, 1.0)).rgb;
++        vec3 rgbSE = texture(image, clamp(uv + vec2( px.x,  px.y), 0.0, 1.0)).rgb;
++        vec3 luma = vec3(0.299, 0.587, 0.114);
++        float lM = dot(rgbM, luma), lNW = dot(rgbNW, luma), lNE = dot(rgbNE, luma), lSW = dot(rgbSW, luma), lSE = dot(rgbSE, luma);
++        float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
++        float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
++        vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
++        float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
++        dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + dirReduce), vec2(-8.0), vec2(8.0)) * px;
++        vec3 rgbA = 0.5 * (texture(image, clamp(uv + dir * (1.0/3.0 - 0.5), 0.0, 1.0)).rgb + texture(image, clamp(uv + dir * (2.0/3.0 - 0.5), 0.0, 1.0)).rgb);
++        vec3 rgbB = rgbA * 0.5 + 0.25 * (texture(image, clamp(uv - dir * 0.5, 0.0, 1.0)).rgb + texture(image, clamp(uv + dir * 0.5, 0.0, 1.0)).rgb);
++        float lB = dot(rgbB, luma);
++        return (lB < lMin || lB > lMax) ? rgbA : rgbB;
++    }
+     vec2 covered = fwidth(uv) * size;
+     if (max(covered.x, covered.y) <= 1.001) {
+         vec2 texel = uv * size;
+diff --git a/crates/zakuro-gpu/src/backend/mod.rs b/crates/zakuro-gpu/src/backend/mod.rs
+index 065ec3d..8196b59 100644
+--- a/crates/zakuro-gpu/src/backend/mod.rs
++++ b/crates/zakuro-gpu/src/backend/mod.rs
+@@ -104,6 +104,8 @@ pub enum ScreenLayout {
+     BottomOnly,
+     /// the top screen big, the bottom one small at its lower right
+     LargeTop,
++    /// full-bleed top screen with a compact lower-right mini-HUD overlay of the bottom screen
++    SingleHud,
+ }
+ 
+ /// the orientation of both screens, north is up
+@@ -163,6 +165,8 @@ pub enum ScreenFilter {
+     Sharp,
+     /// every pixel a square of the nearest one
+     Pixels,
++    /// post-process FXAA anti-aliasing
++    Fxaa,
+ }
+ 
+ impl ScreenFilter {
+@@ -172,6 +176,7 @@ impl ScreenFilter {
+             ScreenFilter::Smooth => 0,
+             ScreenFilter::Pixels => 1,
+             ScreenFilter::Sharp => 2,
++            ScreenFilter::Fxaa => 3,
+         }
+     }
+ }
+@@ -187,7 +192,7 @@ impl ScreenLayout {
+         match self {
+             ScreenLayout::Stacked => (top_width.max(320.0), 480.0),
+             ScreenLayout::SideBySide => (top_width + 320.0, 240.0),
+-            ScreenLayout::TopOnly => (top_width, 240.0),
++            ScreenLayout::TopOnly | ScreenLayout::SingleHud => (top_width, 240.0),
+             ScreenLayout::BottomOnly => (320.0, 240.0),
+             ScreenLayout::LargeTop => (top_width + LARGE_TOP_BOTTOM.0 as f32, 240.0),
+         }
+@@ -249,6 +254,16 @@ pub fn layout(window_width: u32, window_height: u32, arrangement: ScreenLayout,
+                 height: 240.0 * small,
+             })
+         }
++        ScreenLayout::SingleHud => {
++            let pip_w = (top_w * 0.27).min(128.0);
++            let pip_h = pip_w * 0.75;
++            Some(Viewport {
++                x: (top_w - pip_w - 6.0) * scale,
++                y: (240.0 - pip_h - 6.0) * scale,
++                width: pip_w * scale,
++                height: pip_h * scale,
++            })
++        }
+         ScreenLayout::TopOnly => None,
+         ScreenLayout::BottomOnly => Some(Viewport {
+             x: 0.0,
+diff --git a/crates/zakuro/src/lib.rs b/crates/zakuro/src/lib.rs
+index a6fbe3a..5cd6daf 100644
+--- a/crates/zakuro/src/lib.rs
++++ b/crates/zakuro/src/lib.rs
+@@ -157,6 +157,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+         wireless_reboot: None,
+         maximized_before_full_screen: false,
+         resize_after_full_screen: false,
++        touch_macro: None,
++        peek_layout: None,
+     };
+ 
+     if let Some(frames) = app.options.headless {
+@@ -481,6 +483,8 @@ struct App {
+     /// the layout or the scale changed while the window was full screen, which kept its size,
+     /// so leaving full screen fits the window to them
+     resize_after_full_screen: bool,
++    touch_macro: Option<(u16, u16, u16, u16, u8, u8)>,
++    peek_layout: Option<Screens>,
+ }
+ 
+ /// how long each step of the loop took, its mean and its longest
+@@ -854,6 +858,17 @@ impl App {
+             // fast forward while it's held
+             self.fast_forward_key = pressed && self.game.is_some();
+         }
++        if code == KeyCode::Backquote && !event.repeat && self.active.no_touch_controls && self.game.is_some() {
++            if pressed && self.peek_layout.is_none() {
++                self.peek_layout = Some(self.layout);
++                self.set_layout(Screens::BottomOnly);
++            } else if !pressed {
++                if let Some(prev) = self.peek_layout.take() {
++                    self.set_layout(prev);
++                }
++            }
++            return;
++        }
+         if pressed && !event.repeat {
+             match code {
+                 KeyCode::Escape if self.game.is_some() => {
+@@ -865,11 +880,19 @@ impl App {
+                     self.paused = !self.paused;
+                     log::info!("{}", if self.paused { "paused" } else { "resumed" });
+                 }
++                KeyCode::F6 => {
++                    let next = if self.layout == Screens::SingleHud { Screens::TopOnly } else { Screens::SingleHud };
++                    self.set_layout(next);
++                }
+                 KeyCode::F9 => self.set_layout(self.active.layout.next()),
+                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
+                 KeyCode::F11 => self.toggle_fullscreen(),
+                 KeyCode::F5 if self.game.is_some() => self.save_state(),
+                 KeyCode::F8 if self.game.is_some() => self.load_state(),
++                KeyCode::Digit5 if self.active.no_touch_controls && self.game.is_some() => self.touch_macro = Some((72, 182, 72, 182, 0, 6)),
++                KeyCode::Digit6 if self.active.no_touch_controls && self.game.is_some() => self.touch_macro = Some((248, 182, 248, 182, 0, 6)),
++                KeyCode::Digit7 if self.active.no_touch_controls && self.game.is_some() => self.touch_macro = Some((282, 214, 282, 214, 0, 6)),
++                KeyCode::KeyV if self.active.no_touch_controls && self.game.is_some() => self.touch_macro = Some((160, 52, 160, 212, 0, 14)),
+                 _ => {}
+             }
+         }
+@@ -1448,12 +1471,32 @@ impl App {
+             self.keyboard.touch(backend.second_display_touch());
+         }
+         let Some(game) = &mut self.game else { return };
+-        let input = match &mut game.replay {
++        let mut input = match &mut game.replay {
+             Some(replay) => replay.input(game.frame),
+             // with --focus-pad, a window in front of the game keeps the controller
+             None if self.options.focus_pad && !self.focused => self.keyboard.state(),
+             None => self.gamepads.apply(self.keyboard.state()),
+         };
++        if self.active.no_touch_controls {
++            if self.touch_macro.is_none() && input.buttons.contains(zakuro_core::services::hid::PadState::ZL) {
++                if input.buttons.contains(zakuro_core::services::hid::PadState::Y) {
++                    self.touch_macro = Some((72, 182, 72, 182, 0, 6));
++                } else if input.buttons.contains(zakuro_core::services::hid::PadState::B) {
++                    self.touch_macro = Some((248, 182, 248, 182, 0, 6));
++                } else if input.buttons.contains(zakuro_core::services::hid::PadState::X) {
++                    self.touch_macro = Some((282, 214, 282, 214, 0, 6));
++                } else if input.buttons.contains(zakuro_core::services::hid::PadState::A) {
++                    self.touch_macro = Some((160, 52, 160, 212, 0, 14));
++                }
++            }
++            if let Some((x0, y0, x1, y1, step, total)) = self.touch_macro {
++                let t = if total <= 1 { 1.0 } else { step as f32 / (total - 1) as f32 };
++                let x = (x0 as f32 + (x1 as f32 - x0 as f32) * t).round() as u16;
++                let y = (y0 as f32 + (y1 as f32 - y0 as f32) * t).round() as u16;
++                input.touch = Some((x.min(319), y.min(239)));
++                self.touch_macro = if step + 1 >= total { None } else { Some((x0, y0, x1, y1, step + 1, total)) };
++            }
++        }
+         game.frame += 1;
+         if let Some(recorder) = &mut game.recorder {
+             recorder.record(input);
+diff --git a/crates/zakuro/src/settings.rs b/crates/zakuro/src/settings.rs
+index 897d43d..457d005 100644
+--- a/crates/zakuro/src/settings.rs
++++ b/crates/zakuro/src/settings.rs
+@@ -26,6 +26,7 @@ pub enum Screens {
+     TopOnly,
+     BottomOnly,
+     LargeTop,
++    SingleHud,
+     /// the top screen in the window and the bottom one on a second display the compositor leases, a dual-screen
+     /// handheld's lower panel in gamescope, top over bottom in the window while there's none
+     SecondDisplay,
+@@ -34,9 +35,9 @@ pub enum Screens {
+ impl Screens {
+     // the second display is only built in on ARM Linux, see zakuro-gpu's build.rs
+     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+-    pub const ALL: [Screens; 6] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::TopOnly, Screens::BottomOnly, Screens::SecondDisplay];
++    pub const ALL: [Screens; 7] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::SingleHud, Screens::TopOnly, Screens::BottomOnly, Screens::SecondDisplay];
+     #[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+-    pub const ALL: [Screens; 5] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::TopOnly, Screens::BottomOnly];
++    pub const ALL: [Screens; 6] = [Screens::Stacked, Screens::SideBySide, Screens::LargeTop, Screens::SingleHud, Screens::TopOnly, Screens::BottomOnly];
+ 
+     pub fn name(self) -> &'static str {
+         match self {
+@@ -45,6 +46,7 @@ impl Screens {
+             Screens::TopOnly => "Top screen only",
+             Screens::BottomOnly => "Bottom screen only",
+             Screens::LargeTop => "Big top screen, small bottom one",
++            Screens::SingleHud => "Single screen + Mini-HUD",
+             Screens::SecondDisplay => "Bottom screen on the second display",
+         }
+     }
+@@ -56,6 +58,7 @@ impl Screens {
+             Screens::TopOnly => ScreenLayout::TopOnly,
+             Screens::BottomOnly => ScreenLayout::BottomOnly,
+             Screens::LargeTop => ScreenLayout::LargeTop,
++            Screens::SingleHud => ScreenLayout::SingleHud,
+             // the window's arrangement while the second display isn't there, the presenter shows the top screen alone
+             // while it is
+             Screens::SecondDisplay => ScreenLayout::Stacked,
+@@ -76,7 +79,7 @@ impl Screens {
+     /// w/ one screen showing, the other one alone, otherwise the same
+     pub fn other_screen(self) -> Screens {
+         match self {
+-            Screens::TopOnly => Screens::BottomOnly,
++            Screens::TopOnly | Screens::SingleHud => Screens::BottomOnly,
+             Screens::BottomOnly => Screens::TopOnly,
+             both => both,
+         }
+@@ -123,16 +126,18 @@ pub enum Filter {
+     Smooth,
+     Sharp,
+     Pixels,
++    Fxaa,
+ }
+ 
+ impl Filter {
+-    pub const ALL: [Filter; 3] = [Filter::Smooth, Filter::Sharp, Filter::Pixels];
++    pub const ALL: [Filter; 4] = [Filter::Smooth, Filter::Sharp, Filter::Pixels, Filter::Fxaa];
+ 
+     pub fn name(self) -> &'static str {
+         match self {
+             Filter::Smooth => "Smooth",
+             Filter::Sharp => "Sharp",
+             Filter::Pixels => "Pixels",
++            Filter::Fxaa => "FXAA",
+         }
+     }
+ 
+@@ -141,6 +146,7 @@ impl Filter {
+             Filter::Smooth => zakuro_gpu::ScreenFilter::Smooth,
+             Filter::Sharp => zakuro_gpu::ScreenFilter::Sharp,
+             Filter::Pixels => zakuro_gpu::ScreenFilter::Pixels,
++            Filter::Fxaa => zakuro_gpu::ScreenFilter::Fxaa,
+         }
+     }
+ }
+@@ -617,6 +623,7 @@ pub struct Settings {
+     pub volume: f32,
+     pub mute: bool,
+     pub show_fps: bool,
++    pub no_touch_controls: bool,
+     /// a picture behind the library
+     pub background: Option<PathBuf>,
+     /// how much of it shows, 0 to 1
+@@ -668,6 +675,7 @@ impl Default for Settings {
+             volume: 1.0,
+             mute: false,
+             show_fps: false,
++            no_touch_controls: true,
+             background: None,
+             background_opacity: 0.35,
+             keys: Keys::default(),

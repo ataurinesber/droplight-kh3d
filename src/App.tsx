@@ -1,7 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { COMMUNITY_MODS, t } from './i18n';
-import type { BackupEntry, Config28, Lang, ModEntry, Settings, Status, Tab } from './types';
+import type {
+  BackupEntry,
+  Config28,
+  Lang,
+  ModEntry,
+  RecompTools,
+  RomInfo,
+  Settings,
+  Status,
+  Tab,
+  ZakuroConfig,
+} from './types';
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 o';
@@ -41,6 +52,14 @@ function NavIcon({ id }: { id: Tab }) {
       return (
         <svg {...props}>
           <polygon points="6 4 20 12 6 20 6 4" />
+        </svg>
+      );
+    case 'recomp':
+      return (
+        <svg {...props}>
+          <rect x="4" y="4" width="16" height="16" rx="2" />
+          <path d="M9 9h6v6H9z" />
+          <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
         </svg>
       );
     case 'clean':
@@ -115,6 +134,11 @@ export function App() {
   const [launchOpt, setLaunchOpt] = useState('');
   const [manualDir, setManualDir] = useState('');
   const [importPath, setImportPath] = useState('');
+  const [romPath, setRomPath] = useState('');
+  const [romInfo, setRomInfo] = useState<RomInfo | null>(null);
+  const [recompTools, setRecompTools] = useState<RecompTools | null>(null);
+  const [recompCfg, setRecompCfg] = useState<ZakuroConfig | null>(null);
+  const [recompLog, setRecompLog] = useState('');
   const [toast, setToast] = useState<{ msg: string; kind: 'ok' | 'err' } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -130,14 +154,24 @@ export function App() {
     try {
       const s = await invoke<Settings>('get_settings');
       setSettings(s);
-      const [st, art, opt] = await Promise.all([
+      const [st, art, opt, rTools, rCfg] = await Promise.all([
         invoke<Status>('get_status', { path: s.custom_game_dir ?? null }),
         invoke<string | null>('get_artwork', { path: s.custom_game_dir ?? null }),
         invoke<string>('steam_option', { path: s.custom_game_dir ?? null }),
+        invoke<RecompTools>('recomp_tools'),
+        invoke<ZakuroConfig>('recomp_get_config'),
       ]);
       setStatus(st);
       setArtwork(art);
       setLaunchOpt(opt);
+      setRecompTools(rTools);
+      setRecompCfg(rCfg);
+      if (s.rom_path) {
+        setRomPath(s.rom_path);
+        invoke<RomInfo>('recomp_inspect', { path: s.rom_path })
+          .then(setRomInfo)
+          .catch(() => setRomInfo(null));
+      }
       setSelectedTargets(st.targets.filter((x) => x.bytes > 0).map((x) => x.id));
       if (st.steam.config) {
         const cfg = await invoke<Config28>('read_config', { path: st.steam.config });
@@ -301,7 +335,7 @@ export function App() {
           </div>
         </div>
         <nav className="nav">
-          {(['play', 'clean', 'settings', 'mods', 'backups', 'steam'] as Tab[]).map((id) => (
+          {(['play', 'recomp', 'clean', 'settings', 'mods', 'backups', 'steam'] as Tab[]).map((id) => (
             <button
               key={id}
               className={`nav-btn ${tab === id ? 'active' : ''}`}
@@ -412,10 +446,16 @@ export function App() {
                   </div>
                   <div className="row-sub" style={{ marginTop: 6 }}>{tr.sourceSteamDesc}</div>
                 </div>
-                <div className="card" style={{ opacity: 0.72 }}>
+                <div
+                  className="card"
+                  style={{ cursor: 'pointer', borderColor: romInfo?.compiled_lib ? 'rgba(94, 234, 212, 0.35)' : undefined }}
+                  onClick={() => setTab('recomp')}
+                >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <strong>{tr.sourceRecompTitle}</strong>
-                    <span className="pill warn">{tr.soonBadge}</span>
+                    <span className={`pill ${romInfo?.compiled_lib ? 'ok' : 'warn'}`}>
+                      {romInfo?.compiled_lib ? tr.recompReady : tr.soonBadge}
+                    </span>
                   </div>
                   <div className="row-sub" style={{ marginTop: 6 }}>{tr.sourceRecompDesc}</div>
                 </div>
@@ -459,6 +499,256 @@ export function App() {
                 </button>
               </div>
             </section>
+          </>
+        )}
+
+        {tab === 'recomp' && (
+          <>
+            <div>
+              <h1 className="page-title">{tr.recompTitle}</h1>
+              <p className="page-desc">{tr.recompDesc}</p>
+            </div>
+            <div className="card">
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 260 }}
+                  placeholder={tr.recompRomPlaceholder}
+                  value={romPath}
+                  onChange={(e) => setRomPath(e.target.value)}
+                />
+                <button
+                  className="btn"
+                  disabled={!romPath.trim() || busy}
+                  onClick={() =>
+                    void invoke<RomInfo>('recomp_inspect', { path: romPath })
+                      .then((info) => {
+                        setRomInfo(info);
+                        notify(`${info.product_code} (${info.title_id})`);
+                      })
+                      .catch((e) => notify(String(e), 'err'))
+                  }
+                >
+                  {tr.recompInspect}
+                </button>
+              </div>
+              {romInfo && (
+                <div className="chip-row">
+                  <span className="pill ok">{romInfo.product_code}</span>
+                  <span className="pill">{romInfo.title_id}</span>
+                  <span className="pill">{romInfo.format}</span>
+                  <span className={`pill ${romInfo.decrypted ? 'ok' : 'bad'}`}>
+                    {romInfo.decrypted ? 'NoCrypto OK' : 'Encrypted'}
+                  </span>
+                  <span className={`pill ${romInfo.compiled_lib ? 'ok' : 'warn'}`}>
+                    {romInfo.compiled_lib ? tr.recompReady : tr.recompNotBuilt}
+                  </span>
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                <button
+                  className="btn btn-primary"
+                  disabled={!romInfo || !recompTools?.zakuro_bin || busy}
+                  onClick={() =>
+                    void invoke('recomp_launch', { path: romInfo!.path, fullscreen: false })
+                      .then(() => notify(tr.recompLaunch))
+                      .catch((e) => notify(String(e), 'err'))
+                  }
+                >
+                  {tr.recompLaunch}
+                </button>
+                <button
+                  className="btn"
+                  disabled={!romInfo || !recompTools?.zakuro_bin || busy}
+                  onClick={() =>
+                    void invoke('recomp_launch', { path: romInfo!.path, fullscreen: true })
+                      .then(() => notify(tr.recompLaunchFs))
+                      .catch((e) => notify(String(e), 'err'))
+                  }
+                >
+                  {tr.recompLaunchFs}
+                </button>
+                <button
+                  className="btn"
+                  disabled={!romInfo || !recompTools?.recomp_bin || busy}
+                  onClick={() => {
+                    setBusy(true);
+                    void invoke<string>('recomp_analyze', { path: romInfo!.path })
+                      .then((txt) => setRecompLog(txt))
+                      .catch((e) => notify(String(e), 'err'))
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  {tr.recompAnalyze}
+                </button>
+                <button
+                  className="btn"
+                  disabled={!romInfo || !recompTools?.recomp_bin || busy}
+                  onClick={() => {
+                    setBusy(true);
+                    notify(tr.recompBuilding);
+                    void invoke<string>('recomp_build', { path: romInfo!.path })
+                      .then((txt) => {
+                        setRecompLog(txt);
+                        return refreshAll();
+                      })
+                      .catch((e) => notify(String(e), 'err'))
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  {tr.recompBuild}
+                </button>
+              </div>
+              {recompLog && (
+                <pre className="code-box" style={{ marginTop: 12, whiteSpace: 'pre-wrap', maxHeight: 220, overflow: 'auto' }}>
+                  {recompLog}
+                </pre>
+              )}
+            </div>
+
+            {recompCfg && (
+              <div className="card">
+                <h2 className="card-title">{tr.recompGfxTitle}</h2>
+                <div className="stat-label">{tr.recompRes}</div>
+                <div className="chip-row" style={{ marginTop: 6 }}>
+                  {[1, 2, 3, 4, 5, 6].map((n) => (
+                    <button
+                      key={n}
+                      className={`btn ${recompCfg.resolution === n ? 'btn-primary' : ''}`}
+                      onClick={() => setRecompCfg({ ...recompCfg, resolution: n })}
+                    >
+                      {n}x ({n * 400}×{n * 240})
+                    </button>
+                  ))}
+                </div>
+
+                <div className="stat-label">{tr.recompFilter}</div>
+                <div className="chip-row" style={{ marginTop: 6 }}>
+                  {([
+                    ['fxaa', 'FXAA'],
+                    ['smooth', 'Smooth'],
+                    ['sharp', 'Sharp'],
+                    ['pixels', 'Pixels'],
+                  ] as const).map(([val, label]) => (
+                    <button
+                      key={val}
+                      className={`btn ${recompCfg.filter === val ? 'btn-primary' : ''}`}
+                      onClick={() => setRecompCfg({ ...recompCfg, filter: val })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="stat-label">{tr.recompLayout}</div>
+                <div className="chip-row" style={{ marginTop: 6 }}>
+                  {([
+                    ['single_hud', lang === 'fr' ? '1 écran + Mini-HUD' : '1 screen + Mini-HUD'],
+                    ['top_only', lang === 'fr' ? '1 écran pur' : 'Top screen only'],
+                    ['large_top', lang === 'fr' ? 'Grand haut + bas' : 'Large top + bottom'],
+                    ['stacked', lang === 'fr' ? '2 écrans empilés' : 'Stacked (2 screens)'],
+                    ['side_by_side', lang === 'fr' ? 'Côte à côte' : 'Side by side'],
+                  ] as const).map(([val, label]) => (
+                    <button
+                      key={val}
+                      className={`btn ${recompCfg.layout === val ? 'btn-primary' : ''}`}
+                      onClick={() => setRecompCfg({ ...recompCfg, layout: val })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="stat-label">{tr.recompShape}</div>
+                <div className="chip-row" style={{ marginTop: 6 }}>
+                  {([
+                    ['console', 'Console (5:3)'],
+                    ['wide16x9', '16:9 Widescreen'],
+                    ['wide21x9', '21:9 Ultrawide'],
+                  ] as const).map(([val, label]) => (
+                    <button
+                      key={val}
+                      className={`btn ${recompCfg.top_shape === val ? 'btn-primary' : ''}`}
+                      onClick={() => setRecompCfg({ ...recompCfg, top_shape: val })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="stat-label">{tr.recompLang}</div>
+                <div className="chip-row" style={{ marginTop: 6 }}>
+                  {([
+                    ['french', 'Français'],
+                    ['english', 'English'],
+                    ['german', 'Deutsch'],
+                    ['spanish', 'Español'],
+                    ['italian', 'Italiano'],
+                    ['japanese', '日本語'],
+                  ] as const).map(([val, label]) => (
+                    <button
+                      key={val}
+                      className={`btn ${recompCfg.language === val ? 'btn-primary' : ''}`}
+                      onClick={() => setRecompCfg({ ...recompCfg, language: val })}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {([
+                  ['frame_interpolation', tr.recompInterp],
+                  ['no_touch_controls', tr.recompNoTouch],
+                  ['texture_packs', tr.recompTextures],
+                  ['show_fps', tr.recompShowFps],
+                ] as const).map(([key, label]) => (
+                  <div className="row" key={key}>
+                    <span>{label}</span>
+                    <button
+                      className={`toggle ${recompCfg[key] ? 'on' : ''}`}
+                      onClick={() => setRecompCfg({ ...recompCfg, [key]: !recompCfg[key] })}
+                    >
+                      <span className="toggle-knob" />
+                    </button>
+                  </div>
+                ))}
+
+                <div className="slider-row">
+                  <span>{tr.recompVolume}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(recompCfg.volume * 100)}
+                    onChange={(e) => setRecompCfg({ ...recompCfg, volume: Number(e.target.value) / 100 })}
+                  />
+                  <span className="pill warn">{Math.round(recompCfg.volume * 100)}%</span>
+                </div>
+
+                <div style={{ marginTop: 14 }}>
+                  <button
+                    className="btn btn-primary"
+                    disabled={busy}
+                    onClick={() =>
+                      void invoke<string>('recomp_save_config', { cfg: recompCfg })
+                        .then(() => notify(tr.recompSavedCfg))
+                        .catch((e) => notify(String(e), 'err'))
+                    }
+                  >
+                    {tr.recompSaveCfg}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="card">
+              <h2 className="card-title">{tr.recompControlsTitle}</h2>
+              {tr.recompControlsList.map((line) => (
+                <div className="row" key={line}>
+                  <span className="row-sub" style={{ color: 'var(--text-soft)' }}>{line}</span>
+                </div>
+              ))}
+            </div>
           </>
         )}
 

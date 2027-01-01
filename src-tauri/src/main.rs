@@ -1,6 +1,7 @@
 mod config28;
 mod launcher;
 mod mods;
+mod recomp;
 mod steam;
 mod stripper;
 
@@ -326,6 +327,62 @@ fn toggle_mod(path: String, name: String) -> Result<(), String> {
     fs::rename(p, q).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn recomp_tools() -> recomp::RecompTools {
+    let s = launcher::load_settings();
+    recomp::detect_tools(s.recomp_bin.as_deref(), s.zakuro_bin.as_deref())
+}
+
+#[tauri::command]
+fn recomp_inspect(path: String) -> Result<recomp::RomInfo, String> {
+    let p = PathBuf::from(path.trim());
+    let info = recomp::inspect_rom(&p)?;
+    let mut s = launcher::load_settings();
+    s.rom_path = Some(info.path.clone());
+    let _ = launcher::save_settings(&s);
+    Ok(info)
+}
+
+#[tauri::command]
+async fn recomp_analyze(path: String) -> Result<String, String> {
+    let s = launcher::load_settings();
+    let tools = recomp::detect_tools(s.recomp_bin.as_deref(), s.zakuro_bin.as_deref());
+    let bin = PathBuf::from(tools.recomp_bin.ok_or("Binaire 3dsrecomp introuvable")?);
+    let rom = PathBuf::from(path.trim());
+    tauri::async_runtime::spawn_blocking(move || recomp::analyze_rom(&rom, &bin))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn recomp_build(path: String) -> Result<String, String> {
+    let s = launcher::load_settings();
+    let tools = recomp::detect_tools(s.recomp_bin.as_deref(), s.zakuro_bin.as_deref());
+    let bin = PathBuf::from(tools.recomp_bin.ok_or("Binaire 3dsrecomp introuvable")?);
+    let rom = PathBuf::from(path.trim());
+    tauri::async_runtime::spawn_blocking(move || recomp::build_rom(&rom, &bin))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn recomp_launch(path: String, fullscreen: bool) -> Result<(), String> {
+    let s = launcher::load_settings();
+    let tools = recomp::detect_tools(s.recomp_bin.as_deref(), s.zakuro_bin.as_deref());
+    let bin = PathBuf::from(tools.zakuro_bin.ok_or("Runtime zakuro introuvable")?);
+    recomp::launch_recomp(&PathBuf::from(path.trim()), &bin, fullscreen)
+}
+
+#[tauri::command]
+fn recomp_get_config() -> recomp::ZakuroConfig {
+    recomp::load_zakuro_config()
+}
+
+#[tauri::command]
+fn recomp_save_config(cfg: recomp::ZakuroConfig) -> Result<String, String> {
+    recomp::save_zakuro_config(&cfg)
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -350,7 +407,14 @@ fn main() {
             import_mod,
             install_starter_mod,
             list_mods,
-            toggle_mod
+            toggle_mod,
+            recomp_tools,
+            recomp_inspect,
+            recomp_analyze,
+            recomp_build,
+            recomp_launch,
+            recomp_get_config,
+            recomp_save_config
         ])
         .run(tauri::generate_context!())
         .expect("erreur application Tauri");
