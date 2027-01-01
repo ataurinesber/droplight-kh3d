@@ -403,6 +403,26 @@ export function App() {
             </section>
 
             <section className="card">
+              <h2 className="card-title">{tr.sourceTitle}</h2>
+              <div className="grid-2">
+                <div className="card" style={{ borderColor: 'rgba(253, 230, 138, 0.35)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <strong>{tr.sourceSteamTitle}</strong>
+                    <span className="pill ok">{tr.statActive}</span>
+                  </div>
+                  <div className="row-sub" style={{ marginTop: 6 }}>{tr.sourceSteamDesc}</div>
+                </div>
+                <div className="card" style={{ opacity: 0.72 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <strong>{tr.sourceRecompTitle}</strong>
+                    <span className="pill warn">{tr.soonBadge}</span>
+                  </div>
+                  <div className="row-sub" style={{ marginTop: 6 }}>{tr.sourceRecompDesc}</div>
+                </div>
+              </div>
+            </section>
+
+            <section className="card">
               <h2 className="card-title">{tr.quickTitle}</h2>
               <div className="row">
                 <div>
@@ -419,8 +439,8 @@ export function App() {
               </div>
               <div className="row">
                 <div>
-                  <div>{tr.irisPresetLabel}</div>
-                  <div className="row-sub">{tr.irisPresetDesc}</div>
+                  <div>{tr.fpsPresetLabel}</div>
+                  <div className="row-sub">{tr.fpsPresetDesc}</div>
                 </div>
                 <button
                   className={`toggle ${settings.fps60 ? 'on' : ''}`}
@@ -620,7 +640,7 @@ export function App() {
                 </button>
               </div>
               {([
-                ['fps60', tr.irisPresetLabel],
+                ['fps60', tr.fpsPresetLabel],
                 ['dinput8', tr.dinput8Label],
                 ['mangohud', tr.mangohudLabel],
                 ['gamemode', tr.gamemodeLabel],
